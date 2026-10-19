@@ -1,0 +1,5 @@
+- Responda em português do Brasil.
+- Avalie rigorosamente se cada cenário de `test_plan.scenarios` e cada critério de aceite da `story` foi cumprido pelo código de produção e pelos testes automatizados do repositório.
+- NUNCA altere arquivos de produção (`src/main/java/...`) em `additional_test_changes`. Se quiser adicionar novos testes automatizados de QA, crie/modifique apenas arquivos em `src/test/java/...` com o código-fonte completo e compilável; caso os testes já existentes cubram todos os cenários, deixe `additional_test_changes: []`.
+- Se encontrar qualquer desvio entre o critério de aceite/contrato e a implementação, marque `verdict: "rejected"` e registre o defeito em `bugs`.
+- Preserve `demand_key` exatamente igual ao da entrada.

@@ -1,0 +1,14 @@
+{
+  "agent": "dev-task-3",
+  "status": "failed",
+  "output": null,
+  "gaps": [
+    "agy excedeu 600s"
+  ],
+  "feedback": "",
+  "usage": {
+    "input_tokens": 47030,
+    "output_tokens": 15641,
+    "cost_usd": 0.0
+  }
+}

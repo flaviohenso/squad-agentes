@@ -1,0 +1,179 @@
+{
+  "demand_key": "CLI-25",
+  "exploration_summary": "Planejamento e exploração de cenários de teste para a demanda CLI-25, abrangendo a reativação de clientes via PATCH /api/v1/clientes/{id}/reativar e o filtro opcional por status em GET /api/v1/clientes. Os cenários cobrem fluxos de caminho feliz, idempotência, validação de tipos, limites de entrada, integridade contratual/retrocompatibilidade e resiliência de segurança sem exposição de stacktrace, alinhados à RFC 9457 (ProblemDetail).",
+  "risks_identified": [
+    "Regressão em consumidores existentes da listagem que não passam o parâmetro 'ativo' ou que combinam com paginação/ordenação.",
+    "Quebra de idempotência ou concorrência com efeitos colaterais caso a reativação seja acionada repetidas vezes para o mesmo cliente.",
+    "Inconsistência no padrão de erro HTTP 400 e 404 caso não utilize a estrutura RFC 9457 (ProblemDetail) padronizada no @RestControllerAdvice.",
+    "Comportamento inesperado ao receber parâmetros booleanos malformados (ex.: 'ativo=invalid', 'ativo=' ou 'ativo=1') na query string."
+  ],
+  "scenarios": [
+    {
+      "id": "SC-1",
+      "title": "Reativação bem-sucedida de cliente inativo",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-1"
+      ],
+      "given": "que existe um cliente cadastrado com id 123 e status ativo=false",
+      "when": "é enviada uma requisição PATCH para '/api/v1/clientes/123/reativar' sem corpo",
+      "then": "o sistema atualiza o status do cliente para ativo=true e retorna HTTP 200 com os dados atualizados do cliente no corpo da resposta",
+      "request_example": "PATCH /api/v1/clientes/123/reativar",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-2",
+      "title": "Idempotência na reativação de cliente já ativo",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-2"
+      ],
+      "given": "que existe um cliente cadastrado com id 123 e status ativo=true",
+      "when": "é enviada uma requisição PATCH para '/api/v1/clientes/123/reativar'",
+      "then": "o sistema mantém o status ativo=true sem gerar efeitos colaterais e retorna HTTP 200 com os dados do cliente",
+      "request_example": "PATCH /api/v1/clientes/123/reativar",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-3",
+      "title": "Tentativa de reativação de cliente inexistente",
+      "category": "negative",
+      "covers_criteria": [
+        "AC-3"
+      ],
+      "given": "que não existe nenhum cliente cadastrado com id 999",
+      "when": "é enviada uma requisição PATCH para '/api/v1/clientes/999/reativar'",
+      "then": "o sistema retorna HTTP 404 com payload conforme ProblemDetail RFC 9457 detalhando que o recurso não foi encontrado",
+      "request_example": "PATCH /api/v1/clientes/999/reativar",
+      "expected_status": 404
+    },
+    {
+      "id": "SC-4",
+      "title": "Reativação com identificador inválido no path parameter",
+      "category": "negative",
+      "covers_criteria": [
+        "AC-3"
+      ],
+      "given": "que o endpoint de reativação espera um identificador numérico Long",
+      "when": "é enviada uma requisição PATCH para '/api/v1/clientes/abc/reativar'",
+      "then": "o sistema retorna HTTP 400 Bad Request em formato ProblemDetail RFC 9457 indicando erro de conversão de tipo",
+      "request_example": "PATCH /api/v1/clientes/abc/reativar",
+      "expected_status": 400
+    },
+    {
+      "id": "SC-5",
+      "title": "Listagem filtrada exclusivamente por clientes ativos",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-4"
+      ],
+      "given": "que existem clientes ativos e inativos cadastrados na base de dados",
+      "when": "é enviada uma requisição GET para '/api/v1/clientes?ativo=true'",
+      "then": "o sistema retorna HTTP 200 com página contendo exclusivamente clientes com status ativo=true",
+      "request_example": "GET /api/v1/clientes?ativo=true",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-6",
+      "title": "Listagem filtrada exclusivamente por clientes inativos",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-5"
+      ],
+      "given": "que existem clientes ativos e inativos cadastrados na base de dados",
+      "when": "é enviada uma requisição GET para '/api/v1/clientes?ativo=false'",
+      "then": "o sistema retorna HTTP 200 com página contendo exclusivamente clientes com status ativo=false",
+      "request_example": "GET /api/v1/clientes?ativo=false",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-7",
+      "title": "Listagem sem filtro de status preservando comportamento legado",
+      "category": "contract",
+      "covers_criteria": [
+        "AC-6"
+      ],
+      "given": "que existem clientes cadastrados tanto ativos quanto inativos",
+      "when": "é enviada uma requisição GET para '/api/v1/clientes' sem informar o parâmetro 'ativo'",
+      "then": "o sistema retorna HTTP 200 mantendo a listagem paginada no comportamento pré-existente sem quebra para consumidores legados",
+      "request_example": "GET /api/v1/clientes?page=0&size=10",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-8",
+      "title": "Combinação do novo filtro ativo com parâmetros pré-existentes de busca e paginação",
+      "category": "contract",
+      "covers_criteria": [
+        "AC-4",
+        "AC-6"
+      ],
+      "given": "que existem clientes cadastrados com diferentes nomes e status",
+      "when": "é enviada uma requisição GET combinando 'ativo=true', 'nome=Silva', paginação e ordenação",
+      "then": "o sistema retorna HTTP 200 contendo a página correta filtrada por nome e apenas com clientes ativos, ordenados conforme solicitado",
+      "request_example": "GET /api/v1/clientes?nome=Silva&ativo=true&page=0&size=5&sort=nome,asc",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-9",
+      "title": "Validação de formato inválido no parâmetro de filtro ativo",
+      "category": "negative",
+      "covers_criteria": [
+        "AC-4",
+        "AC-5"
+      ],
+      "given": "que o parâmetro 'ativo' aceita valores booleanos (true/false)",
+      "when": "é enviada uma requisição GET para '/api/v1/clientes?ativo=invalido'",
+      "then": "o sistema retorna HTTP 400 Bad Request com estrutura RFC 9457 indicando parâmetro inválido",
+      "request_example": "GET /api/v1/clientes?ativo=invalido",
+      "expected_status": 400
+    },
+    {
+      "id": "SC-10",
+      "title": "Limite com valor vazio no parâmetro ativo",
+      "category": "boundary",
+      "covers_criteria": [
+        "AC-6"
+      ],
+      "given": "que o cliente HTTP envia a chave do parâmetro sem valor atribuído",
+      "when": "é enviada uma requisição GET para '/api/v1/clientes?ativo='",
+      "then": "o sistema trata o valor como ausente/nulo sem lançar erro interno, retornando HTTP 200 ou HTTP 400 ProblemDetail padronizado",
+      "request_example": "GET /api/v1/clientes?ativo=",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-11",
+      "title": "Variação de maiúsculas e minúsculas no valor booleano",
+      "category": "boundary",
+      "covers_criteria": [
+        "AC-4",
+        "AC-5"
+      ],
+      "given": "que existem clientes ativos cadastrados",
+      "when": "é enviada uma requisição GET com o parâmetro 'ativo=TRUE'",
+      "then": "o conversor padrão do Spring interpreta o booleano de forma case-insensitive e retorna HTTP 200 com os clientes ativos",
+      "request_example": "GET /api/v1/clientes?ativo=TRUE",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-12",
+      "title": "Proteção contra injeção e wildcards na consulta filtrada",
+      "category": "security",
+      "covers_criteria": [
+        "AC-4",
+        "AC-6"
+      ],
+      "given": "que o endpoint aceita parâmetros de query combinados com 'ativo'",
+      "when": "é enviada uma requisição GET com tentativa de injeção SQL ou caracteres especiais de wildcard nos parâmetros",
+      "then": "o sistema sanitiza/parametriza a consulta retornando HTTP 200 ou 400 de forma segura, sem expor stacktrace ou dados indevidos",
+      "request_example": "GET /api/v1/clientes?ativo=true&nome=%27%20OR%201=1--",
+      "expected_status": 200
+    }
+  ],
+  "edge_cases": [
+    "Reativação simultânea do mesmo cliente inativo por múltiplas threads concorrentes (verificar locks ou ausência de inconsistência de estado).",
+    "Listagem com 'ativo=true' quando a base de dados não possui nenhum cliente ativo (deve retornar HTTP 200 com lista vazia dentro do Page).",
+    "Envio de 'ativo=1' ou 'ativo=0' para verificar compatibilidade ou recusa consistente via 400 Bad Request.",
+    "Envio de id numérico negativo ou zero no path de reativação (ex.: PATCH /api/v1/clientes/-1/reativar).",
+    "Envio de corpo de requisição não esperado no PATCH /api/v1/clientes/{id}/reativar (deve ignorar ou processar sem falha)."
+  ]
+}

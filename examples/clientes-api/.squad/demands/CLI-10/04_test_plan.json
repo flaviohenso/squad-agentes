@@ -1,0 +1,137 @@
+{
+  "demand_key": "CLI-10",
+  "exploration_summary": "Plano de testes para validação da funcionalidade de filtragem de clientes por e-mail exato e case-insensitive via query param no endpoint GET /api/v1/clientes. A exploração abrange cenários de caminho feliz, validação de formato RFC de e-mail com resposta RFC 9457 ProblemDetail, sensibilidade de caixa, busca por substrings parciais, valores de borda/espaços em branco, coexistência contratual com filtros legados (nome e paginação) e segurança contra wildcards.",
+  "risks_identified": [
+    "Diferenças de collation no banco de dados que impeçam o comportamento case-insensitive caso a consulta não utilize explicitamente LOWER() ou IgnoreCase.",
+    "Regressão no contrato existente de listagem e paginação (page, size, sort) ou quebra na filtragem opcional por nome.",
+    "Tratamento inadequado de validação de Bean Validation em parâmetros de query gerando respostas genéricas 500 em vez do RFC 9457 ProblemDetail com status 400.",
+    "Falso positivo de correspondência por prefixo ou sufixo caso a query subjacente utilize LIKE em vez de igualdade exata."
+  ],
+  "scenarios": [
+    {
+      "id": "SC-1",
+      "title": "Filtragem bem-sucedida de cliente por e-mail exato",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-1"
+      ],
+      "given": "que existe um cliente cadastrado com o e-mail 'cliente@exemplo.com'",
+      "when": "o consumidor envia uma requisição GET filtrando pelo parâmetro email='cliente@exemplo.com'",
+      "then": "a API retorna status HTTP 200 e o payload paginado contém apenas o cliente correspondente com o e-mail solicitado",
+      "request_example": "GET /api/v1/clientes?email=cliente@exemplo.com",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-2",
+      "title": "Filtragem com correspondência case-insensitive em letras maiúsculas",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-2"
+      ],
+      "given": "que existe um cliente cadastrado com o e-mail 'cliente@exemplo.com'",
+      "when": "o consumidor envia uma requisição GET filtrando com o e-mail em letras maiúsculas 'CLIENTE@EXEMPLO.COM'",
+      "then": "a API retorna status HTTP 200 e o payload contém o cliente cadastrado, confirmando que a busca ignora distinção entre maiúsculas e minúsculas",
+      "request_example": "GET /api/v1/clientes?email=CLIENTE@EXEMPLO.COM",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-3",
+      "title": "Consulta por e-mail inexistente retorna lista vazia",
+      "category": "positive",
+      "covers_criteria": [
+        "AC-3"
+      ],
+      "given": "que não existe nenhum cliente cadastrado com o e-mail 'inexistente@exemplo.com'",
+      "when": "o consumidor envia uma requisição GET filtrando por 'inexistente@exemplo.com'",
+      "then": "a API retorna status HTTP 200 com array de conteúdo vazio no envelope de paginação (content: []) e totalElements igual a 0, sem retornar erro 404",
+      "request_example": "GET /api/v1/clientes?email=inexistente@exemplo.com",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-4",
+      "title": "Rejeição de requisição com formato de e-mail inválido sem domínio",
+      "category": "negative",
+      "covers_criteria": [
+        "AC-4"
+      ],
+      "given": "que o consumidor informa um endereço de e-mail sintaticamente inválido 'usuario@'",
+      "when": "o consumidor envia uma requisição GET filtrando por email='usuario@'",
+      "then": "a API retorna status HTTP 400 Bad Request com payload estruturado conforme RFC 9457 (ProblemDetail) detalhando erro de validação de e-mail",
+      "request_example": "GET /api/v1/clientes?email=usuario@",
+      "expected_status": 400
+    },
+    {
+      "id": "SC-5",
+      "title": "Rejeição de requisição com formato de e-mail sem arroba",
+      "category": "negative",
+      "covers_criteria": [
+        "AC-4"
+      ],
+      "given": "que o consumidor informa um texto sem padrão de e-mail 'email-invalido'",
+      "when": "o consumidor envia uma requisição GET filtrando por email='email-invalido'",
+      "then": "a API retorna status HTTP 400 Bad Request com payload RFC 9457 ProblemDetail indicando violação de restrição no parâmetro 'email'",
+      "request_example": "GET /api/v1/clientes?email=email-invalido",
+      "expected_status": 400
+    },
+    {
+      "id": "SC-6",
+      "title": "Garantia de correspondência estritamente exata (não aceitar substring parcial)",
+      "category": "boundary",
+      "covers_criteria": [
+        "AC-5"
+      ],
+      "given": "que existe um cliente cadastrado com o e-mail 'cliente@exemplo.com'",
+      "when": "o consumidor envia uma requisição GET filtrando por um trecho ou domínio parcial válido 'cliente@exemplo.co'",
+      "then": "a API retorna status HTTP 200 com content vazio, não retornando o cliente cadastrado pois a correspondência deve ser estritamente exata",
+      "request_example": "GET /api/v1/clientes?email=cliente@exemplo.co",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-7",
+      "title": "Tratamento de espaços em branco nas extremidades do e-mail (trim)",
+      "category": "boundary",
+      "covers_criteria": [
+        "AC-1"
+      ],
+      "given": "que existe um cliente cadastrado com o e-mail 'cliente@exemplo.com'",
+      "when": "o consumidor envia uma requisição GET com espaços codificados antes e depois do e-mail '%20cliente@exemplo.com%20'",
+      "then": "a API aplica trim sanitizando o valor e retorna status HTTP 200 com o cliente ou rejeita de forma controlada com HTTP 400 se espaços não forem tolerados",
+      "request_example": "GET /api/v1/clientes?email=%20cliente@exemplo.com%20",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-8",
+      "title": "Compatibilidade contratual com filtros existentes e paginação",
+      "category": "contract",
+      "covers_criteria": [
+        "AC-1"
+      ],
+      "given": "que existem clientes cadastrados no sistema",
+      "when": "o consumidor envia uma requisição GET combinando o filtro de e-mail, filtro por nome e parâmetros de paginação (page=0&size=10)",
+      "then": "a API retorna status HTTP 200 respeitando o envelope de paginação do Spring Data e aplicando a filtragem conjunta esperada sem quebrar a API",
+      "request_example": "GET /api/v1/clientes?email=cliente@exemplo.com&nome=Cliente&page=0&size=10",
+      "expected_status": 200
+    },
+    {
+      "id": "SC-9",
+      "title": "Sanitização de caracteres curinga e injeção na busca por e-mail",
+      "category": "security",
+      "covers_criteria": [
+        "AC-1",
+        "AC-4"
+      ],
+      "given": "que existem clientes cadastrados na base",
+      "when": "o consumidor envia uma requisição GET contendo caracteres especiais ou curingas SQL como 'cliente%@exemplo.com' ou com apóstrofo",
+      "then": "a API trata o valor como literal sem interpretar caracteres curingas, retornando 400 por formato inválido ou 200 com lista vazia sem expor stacktrace",
+      "request_example": "GET /api/v1/clientes?email=cliente%25@exemplo.com",
+      "expected_status": 400
+    }
+  ],
+  "edge_cases": [
+    "E-mail com formato internacionalizado (IDN / caracteres acentuados no domínio) ou caracteres '+' na parte local (ex: cliente+tag@exemplo.com codificado como cliente%2Btag@exemplo.com).",
+    "Envio do parâmetro email vazio (GET /api/v1/clientes?email=) ou composto apenas de espaços.",
+    "Tentativa de envio de múltiplos parâmetros de email na mesma query string (ex: ?email=a@exemplo.com&email=b@exemplo.com).",
+    "E-mail no limite superior de tamanho de especificação RFC 5321 (até 254 caracteres).",
+    "Paginação solicitada em página fora do intervalo disponível (ex: page=999 com filtro por e-mail)."
+  ]
+}

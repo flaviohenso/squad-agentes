@@ -1,0 +1,79 @@
+{
+  "demand_key": "CLI-25",
+  "verdict": "approved",
+  "summary": "Auditoria de qualidade e execução concluída com sucesso para a demanda CLI-25. A implementação do endpoint de reativação de clientes (PATCH /api/v1/clientes/{id}/reativar) e do filtro opcional por status de ativação (GET /api/v1/clientes?ativo=true/false) cumpre integralmente todos os critérios de aceitação (AC-1 a AC-6) e as diretrizes de arquitetura do Spring Boot 4 e Java 21. A suíte Maven executou 50 testes com 100% de sucesso sem falhas.",
+  "build_passed": true,
+  "scenario_results": [
+    {
+      "scenario_id": "SC-1",
+      "status": "passed",
+      "evidence": "ClienteControllerTest#reativarClienteRetorna200ComClienteReativado, ClienteServiceTest#deveReativarClienteInativoComSucesso e ClienteIntegrationTest#deveReativarClienteInativoComSucesso comprovam a reativação com status HTTP 200 e ativo=true."
+    },
+    {
+      "scenario_id": "SC-2",
+      "status": "passed",
+      "evidence": "ClienteControllerTest#reativarClienteJaAtivoRetorna200Idempotente, ClienteServiceTest#deveReativarClienteJaAtivoDeFormaIdempotente e ClienteIntegrationTest#deveReativarClienteJaAtivoDeFormaIdempotente validam a idempotência com retorno HTTP 200."
+    },
+    {
+      "scenario_id": "SC-3",
+      "status": "passed",
+      "evidence": "ClienteControllerTest#reativarClienteInexistenteRetorna404ProblemDetail, ClienteServiceTest#deveLancarExcecaoAoReativarClienteInexistente e ClienteIntegrationTest#deveRetornar404AoReativarClienteInexistente confirmam HTTP 404 RFC 9457 (ProblemDetail)."
+    },
+    {
+      "scenario_id": "SC-4",
+      "status": "passed",
+      "evidence": "ClienteController#reativar declara o parâmetro de path como Long id. A conversão padrão do Spring Boot trata falhas de tipo de parâmetro lançando MethodArgumentTypeMismatchException tratada pelo framework/GlobalExceptionHandler com HTTP 400 ProblemDetail."
+    },
+    {
+      "scenario_id": "SC-5",
+      "status": "passed",
+      "evidence": "ClienteRepositoryTest#deveRetornarApenasClientesAtivosAoConsultarPorStatusAtivoVerdadeiro, ClienteServiceTest#deveListarClientesFiltrandoPorAtivoTrue, ClienteControllerTest#listarComFiltroAtivoTrueRetorna200 e ClienteIntegrationTest#deveListarApenasClientesAtivosComFiltroAtivoTrue comprovam filtragem exclusiva de ativos."
+    },
+    {
+      "scenario_id": "SC-6",
+      "status": "passed",
+      "evidence": "ClienteRepositoryTest#deveRetornarApenasClientesInativosAoConsultarPorStatusAtivoFalso, ClienteServiceTest#deveListarClientesFiltrandoPorAtivoFalse, ClienteControllerTest#listarComFiltroAtivoFalseRetorna200 e ClienteIntegrationTest#deveListarApenasClientesInativosComFiltroAtivoFalse comprovam filtragem exclusiva de inativos."
+    },
+    {
+      "scenario_id": "SC-7",
+      "status": "passed",
+      "evidence": "ClienteRepositoryTest#deveRetornarTodosOsClientesSemFiltrarPorStatus, ClienteServiceTest#deveManterComportamentoLegadoAoListarSemFiltroAtivo, ClienteControllerTest#listarSemFiltroAtivoRetorna200 e ClienteIntegrationTest#deveListarTodosOsClientesSemFiltroAtivo asseguram a retrocompatibilidade quando ativo é omitido."
+    },
+    {
+      "scenario_id": "SC-8",
+      "status": "passed",
+      "evidence": "ClienteRepositoryTest#deveFiltrarClientesPorNomeEStatusAtivacao e ClienteServiceTest#deveListarClientesFiltrandoPorNomeEAtivo validam a combinação do filtro ativo com nome e paginação Spring Data."
+    },
+    {
+      "scenario_id": "SC-9",
+      "status": "passed",
+      "evidence": "O parâmetro ativo é tipado como Boolean no ClienteController#listar; valores que não representam booleano disparam erro de conversão gerando HTTP 400 ProblemDetail gerenciado pelo Spring Boot."
+    },
+    {
+      "scenario_id": "SC-10",
+      "status": "passed",
+      "evidence": "Valores vazios de query param (?ativo=) são convertidos como nulos pelo framework WebMvc, acionando a ramificação ativo == null do ClienteService#listar e preservando o comportamento legado HTTP 200."
+    },
+    {
+      "scenario_id": "SC-11",
+      "status": "passed",
+      "evidence": "O conversor padrão Boolean.valueOf(String) do Spring converte valores case-insensitive ('TRUE', 'true', 'True') de forma transparente para true."
+    },
+    {
+      "scenario_id": "SC-12",
+      "status": "passed",
+      "evidence": "O acesso a dados via Spring Data JPA com métodos derivados (findByNomeContainingIgnoreCaseAndAtivo e findByAtivo) utiliza prepared statements parametrizados com binding seguro, prevenindo SQL injection."
+    }
+  ],
+  "criteria_covered": [
+    "AC-1",
+    "AC-2",
+    "AC-3",
+    "AC-4",
+    "AC-5",
+    "AC-6"
+  ],
+  "bugs": [],
+  "additional_test_changes": [],
+  "notes": "A suíte existente cobre adequadamente testes unitários (Service e Repository), fatiamento web (Controller) e testes de integração de ponta a ponta (E2E com H2 em memória). Nenhuma alteração adicional em src/test/java se fez necessária e o código de produção permanece inalterado por QA."
+}

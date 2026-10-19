@@ -1,0 +1,12 @@
+{
+  "key": "CLI-10",
+  "title": "Filtrar clientes por e-mail",
+  "description": "Parceiros que integram com a API de clientes precisam localizar um cadastro pelo e-mail, hoje só é possível buscar por nome. Isso gera consultas manuais no suporte. A busca deve ser exata e ignorar maiúsculas/minúsculas; sem resultado deve retornar lista vazia, e e-mail mal formatado deve ser rejeitado. Sem requisitos de desempenho específicos além dos atuais; sem mudança de autenticação.",
+  "issue_type": "Story",
+  "priority": "High",
+  "reporter": "Maria (Suporte)",
+  "labels": [],
+  "acceptance_criteria": [],
+  "comments": [],
+  "links": []
+}

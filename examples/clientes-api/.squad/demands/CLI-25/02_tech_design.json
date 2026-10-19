@@ -1,0 +1,174 @@
+{
+  "demand_key": "CLI-25",
+  "summary": "Reativação de cadastro de clientes inativos via endpoint dedicado e filtro opcional por status de ativação na listagem",
+  "approach": "Implementação da operação de reativação idempotente de clientes por meio do endpoint PATCH /api/v1/clientes/{id}/reativar e evolução da consulta de listagem em GET /api/v1/clientes para suportar o parâmetro opcional 'ativo' (Boolean). A camada de persistência ClienteRepository será estendida com métodos de busca considerando o status de ativação; o ClienteService orquestrará a atualização de estado (ativo=true) tratando idempotência e ClienteNaoEncontradoException (HTTP 404 ProblemDetail), além de suportar a sobrecarga de listagem com filtro de status; o ClienteController mapeará o novo endpoint e integrará o novo query parameter de forma retrocompatível.",
+  "components": [
+    {
+      "name": "com.example.clientes.domain.Cliente",
+      "layer": "entity",
+      "change": "modify",
+      "description": "Adicionar método de conveniência/domínio para reativação (ex.: reativar()), garantindo encapsulamento da transição de estado da entidade para ativo=true."
+    },
+    {
+      "name": "com.example.clientes.repository.ClienteRepository",
+      "layer": "repository",
+      "change": "modify",
+      "description": "Adicionar métodos derivados ou query customizada com Pageable para suportar consultas filtrando por status ativo (ex.: findByAtivo(Boolean ativo, Pageable pageable)) e combinações com nome/email quando aplicável."
+    },
+    {
+      "name": "com.example.clientes.service.ClienteService",
+      "layer": "service",
+      "change": "modify",
+      "description": "Implementar método reativar(Long id) com @Transactional, atualizando o status para ativo=true e retornando ClienteResponse (lançando ClienteNaoEncontradoException caso id não exista); e estender/sobrecarregar o método listar para receber o parâmetro opcional Boolean ativo."
+    },
+    {
+      "name": "com.example.clientes.controller.ClienteController",
+      "layer": "controller",
+      "change": "modify",
+      "description": "Adicionar mapeamento @PatchMapping(\"/{id}/reativar\") retornando HTTP 200 com ClienteResponse, e adicionar @RequestParam(required = false) Boolean ativo no método listar (GET /api/v1/clientes)."
+    }
+  ],
+  "api_contract": [
+    {
+      "method": "PATCH",
+      "path": "/api/v1/clientes/{id}/reativar",
+      "summary": "Reativa um cliente inativo cadastrado de forma idempotente",
+      "request": "Nenhum corpo de requisição exigido. O identificador do cliente é fornecido via path parameter {id} (Long).",
+      "response": "ClienteResponse contendo os dados atualizados do cliente com status ativo=true.",
+      "status_codes": [
+        "200 OK: Cliente reativado com sucesso ou já ativo (operação idempotente)",
+        "404 Not Found: Cliente com o identificador informado não foi localizado (ProblemDetail RFC 9457)"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/clientes",
+      "summary": "Listagem paginada de clientes com suporte a filtro opcional por status de ativação",
+      "request": "Query parameters: nome (String, opcional), email (String, opcional), ativo (Boolean, opcional), page (int, opcional), size (int, opcional), sort (String, opcional).",
+      "response": "Page<ClienteResponse> contendo a página de clientes conforme filtros informados.",
+      "status_codes": [
+        "200 OK: Lista paginada recuperada com sucesso",
+        "400 Bad Request: Parâmetro inválido ou violação de validação (ProblemDetail RFC 9457)"
+      ]
+    }
+  ],
+  "data_model_changes": [],
+  "tasks": [
+    {
+      "id": "TASK-1",
+      "title": "Adicionar consultas filtradas por status de ativação no ClienteRepository",
+      "description": "Adicionar método no ClienteRepository para busca paginada filtrando por status ativo (Page<Cliente> findByAtivo(Boolean ativo, Pageable pageable)), bem como suporte às combinações existentes caso filtros de nome/email sejam combinados com ativo. Criar testes unitários/slice em ClienteRepositoryTest com @DataJpaTest.",
+      "layer": "repository",
+      "depends_on": [],
+      "parallelizable": true,
+      "covers_criteria": [
+        "AC-4",
+        "AC-5",
+        "AC-6"
+      ],
+      "files_hint": [
+        "src/main/java/com/example/clientes/repository/ClienteRepository.java",
+        "src/test/java/com/example/clientes/repository/ClienteRepositoryTest.java"
+      ]
+    },
+    {
+      "id": "TASK-2",
+      "title": "Implementar lógica de reativação idempotente e consulta com filtro no ClienteService",
+      "description": "Adicionar método reativar() na entidade Cliente caso ainda não exista. No ClienteService, implementar o método @Transactional ClienteResponse reativar(Long id), que busca o cliente pelo id (lançando ClienteNaoEncontradoException se ausente), define ativo=true de forma idempotente e retorna o ClienteResponse. Estender o método listar(...) para receber o parâmetro 'Boolean ativo' opcional, delegando ao repositório conforme presença do filtro. Criar testes unitários em ClienteServiceTest.",
+      "layer": "service",
+      "depends_on": [
+        "TASK-1"
+      ],
+      "parallelizable": false,
+      "covers_criteria": [
+        "AC-1",
+        "AC-2",
+        "AC-3",
+        "AC-4",
+        "AC-5",
+        "AC-6"
+      ],
+      "files_hint": [
+        "src/main/java/com/example/clientes/domain/Cliente.java",
+        "src/main/java/com/example/clientes/service/ClienteService.java",
+        "src/test/java/com/example/clientes/service/ClienteServiceTest.java"
+      ]
+    },
+    {
+      "id": "TASK-3",
+      "title": "Expor endpoint de reativação e parâmetro ativo no ClienteController",
+      "description": "Adicionar o endpoint @PatchMapping(\"/{id}/reativar\") no ClienteController injetando o id e chamando clienteService.reativar(id). Atualizar o método listar para aceitar @RequestParam(required = false) Boolean ativo e repassar ao service. Criar testes de slice web no ClienteControllerTest utilizando @WebMvcTest e MockMvc para validar status 200, 404 e comportamento dos query params.",
+      "layer": "controller",
+      "depends_on": [
+        "TASK-2"
+      ],
+      "parallelizable": false,
+      "covers_criteria": [
+        "AC-1",
+        "AC-2",
+        "AC-3",
+        "AC-4",
+        "AC-5",
+        "AC-6"
+      ],
+      "files_hint": [
+        "src/main/java/com/example/clientes/controller/ClienteController.java",
+        "src/test/java/com/example/clientes/controller/ClienteControllerTest.java"
+      ]
+    },
+    {
+      "id": "TASK-4",
+      "title": "Testes de integração de ponta a ponta (E2E)",
+      "description": "Implementar testes com @SpringBootTest validando o fluxo completo de reativação (reativação de cliente inativo com 200, reativação idempotente de cliente já ativo com 200, tentativa com id inexistente retornando 404 ProblemDetail) e listagem paginada com parâmetros ativo=true, ativo=false e ausente.",
+      "layer": "other",
+      "depends_on": [
+        "TASK-3"
+      ],
+      "parallelizable": false,
+      "covers_criteria": [
+        "AC-1",
+        "AC-2",
+        "AC-3",
+        "AC-4",
+        "AC-5",
+        "AC-6"
+      ],
+      "files_hint": [
+        "src/test/java/com/example/clientes/ClienteIntegrationTest.java"
+      ]
+    }
+  ],
+  "qa_handoff": {
+    "scope": "Validação funcional e de contrato do novo endpoint de reativação PATCH /api/v1/clientes/{id}/reativar e do novo parâmetro opcional 'ativo' em GET /api/v1/clientes.",
+    "risks": [
+      "Regressão em consumidores existentes da listagem que não passam o parâmetro 'ativo'.",
+      "Comportamento não-idempotente ou efeitos colaterais caso a reativação seja acionada repetidas vezes para o mesmo cliente.",
+      "Inconsistência de formato no erro HTTP 404 caso não utilize o ProblemDetail RFC 9457 padronizado."
+    ],
+    "test_focus": [
+      "Reativar cliente com status ativo=false: verificar retorno 200 e payload com ativo=true.",
+      "Idempotência na reativação: chamar reativação em cliente já ativo e garantir retorno 200 com ativo=true sem gerar erros ou duplicidades.",
+      "Reativar cliente com ID inexistente: garantir retorno 404 ProblemDetail (RFC 9457).",
+      "Listagem com ativo=true: garantir retorno 200 contendo apenas clientes ativos.",
+      "Listagem com ativo=false: garantir retorno 200 contendo apenas clientes inativos.",
+      "Listagem sem parâmetro ativo: garantir retorno 200 com paginação idêntica ao comportamento pré-existente (retrocompatibilidade).",
+      "Validação de tipo no parâmetro ativo: passar valores inválidos (ex.: ativo=invalid) e verificar resposta 400 Bad Request ProblemDetail."
+    ],
+    "contract_notes": "Endpoint de reativação: PATCH /api/v1/clientes/{id}/reativar sem body. Retorna 200 OK com ClienteResponse ou 404 Not Found ProblemDetail. Endpoint de listagem: GET /api/v1/clientes aceita query param opcional 'ativo' (boolean: true/false)."
+  },
+  "breaking_changes": [],
+  "risks": [
+    "Necessidade de preservar a combinação correta de paginação/ordenação quando o filtro 'ativo' estiver ausente ou presente junto a outros filtros opcionais.",
+    "Garantir que a transação no service (@Transactional) seja aplicada adequadamente para flush da alteração de status no banco de dados."
+  ],
+  "adrs": [
+    {
+      "title": "ADR-001: Definição do verbo HTTP e URI para Reativação de Cliente",
+      "context": "A inativação de cliente na API já utiliza DELETE /api/v1/clientes/{id}. A reativação é uma transição de estado pontual e idempotente sobre o recurso de cliente existente.",
+      "decision": "Adotar o método PATCH com a URI /api/v1/clientes/{id}/reativar, sem corpo de requisição, retornando HTTP 200 OK com o ClienteResponse atualizado.",
+      "alternatives": "1) PUT/PATCH /api/v1/clientes/{id} com body JSON {'ativo': true}: descartado para evitar expor modificação direta de flags internas no endpoint genérico de atualização cadastral. 2) POST /api/v1/clientes/{id}/reativar: descartado porque PATCH expressa com mais fidelidade uma modificação parcial de estado sobre o recurso identificado pela URI.",
+      "consequences": "Positivas: contrato claro, semântica RESTful para ações de transição de estado, seguro e idempotente. Custos: consumidores devem utilizar o verbo PATCH sem enviar payload."
+    }
+  ],
+  "open_questions": []
+}

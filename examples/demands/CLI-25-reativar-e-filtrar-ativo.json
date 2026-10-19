@@ -1,0 +1,13 @@
+{
+  "key": "CLI-25",
+  "title": "Reativar cadastro de cliente inativo e filtrar clientes por status (ativo/inativo)",
+  "description": "Atualmente a API de clientes permite inativar um cliente (DELETE /api/v1/clientes/{id}), mas quando um cliente volta a contratar nossos serviços, os parceiros integradores e o time comercial não conseguem reativar o cadastro pela API, precisando abrir chamado manual para alteração direta no banco de dados. Além disso, os parceiros precisam conseguir filtrar a listagem de clientes (GET /api/v1/clientes) pelo status de ativação (ativo=true ou ativo=false) para consultar apenas clientes ativos ou apenas inativos. Regras de negócio: (1) A operação de reativação de um cliente existente deve alterar seu status para ativo=true e retornar os dados atualizados do cliente (HTTP 200); se o cliente já estiver ativo, a operação deve ser idempotente (permanece ativo=true e retorna HTTP 200 sem erro); se o ID não existir, deve retornar HTTP 404 no padrão atual da API. (2) Na listagem de clientes, o filtro por status 'ativo' (booleano) é opcional: quando informado, retorna apenas os clientes com aquele status (podendo ser combinado com os filtros existentes ou seguir a precedência padrão da API); quando omitido, mantém o comportamento atual para não quebrar consumidores legados. Não há alterações de autenticação, banco de dados ou SLA.",
+  "issue_type": "Story",
+  "priority": "High",
+  "reporter": "Carlos Mendes (Comercial / Parcerias)",
+  "labels": [
+    "clientes-api",
+    "reativacao",
+    "filtro-status"
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "demand_key": "CLI-10",
+  "summary": "Permitir a filtragem de clientes por endereço de e-mail exato (case-insensitive) na API de clientes.",
+  "business_goal": "Reduzir consultas manuais acionadas ao time de suporte permitindo que parceiros integradores localizem cadastros de clientes diretamente pelo e-mail.",
+  "user_stories": [
+    {
+      "persona": "Parceiro integrador da API de clientes",
+      "want": "filtrar o cadastro de clientes informando um endereço de e-mail",
+      "benefit": "localizar rapidamente o cliente desejado sem precisar acionar o suporte manualmente"
+    }
+  ],
+  "acceptance_criteria": [
+    {
+      "id": "AC-1",
+      "given": "que existe um cliente cadastrado com o e-mail \"cliente@exemplo.com\"",
+      "when": "o consumidor consultar a listagem de clientes filtrando pelo e-mail exato \"cliente@exemplo.com\"",
+      "then": "a API deve retornar status HTTP 200 contendo na lista o cliente correspondente ao e-mail \"cliente@exemplo.com\""
+    },
+    {
+      "id": "AC-2",
+      "given": "que existe um cliente cadastrado com o e-mail \"cliente@exemplo.com\"",
+      "when": "o consumidor consultar a listagem de clientes filtrando pelo e-mail com diferença de maiúsculas e minúsculas \"CLIENTE@EXEMPLO.COM\"",
+      "then": "a API deve retornar status HTTP 200 contendo na lista o cliente correspondente ao e-mail \"cliente@exemplo.com\""
+    },
+    {
+      "id": "AC-3",
+      "given": "que não existe nenhum cliente cadastrado com o e-mail \"inexistente@exemplo.com\"",
+      "when": "o consumidor consultar a listagem de clientes filtrando pelo e-mail \"inexistente@exemplo.com\"",
+      "then": "a API deve retornar status HTTP 200 com uma lista vazia []"
+    },
+    {
+      "id": "AC-4",
+      "given": "que o consumidor informa um endereço de e-mail com formato inválido como \"email-invalido\" ou \"usuario@\"",
+      "when": "o consumidor realizar a consulta filtrando por esse e-mail mal formatado",
+      "then": "a API deve rejeitar a requisição com status HTTP 400 (Bad Request) informando erro de validação do formato de e-mail"
+    },
+    {
+      "id": "AC-5",
+      "given": "que existe um cliente cadastrado com o e-mail \"cliente@exemplo.com\"",
+      "when": "o consumidor consultar a listagem de clientes filtrando por um trecho parcial de e-mail válido, como \"exemplo.com\" ou \"cliente@exemplo.co\"",
+      "then": "a API não deve retornar o cliente \"cliente@exemplo.com\", pois a correspondência deve ser exata"
+    }
+  ],
+  "business_rules": [
+    "A busca por e-mail deve realizar correspondência exata do endereço completo.",
+    "A comparação do e-mail deve ignorar diferenças entre letras maiúsculas e minúsculas (case-insensitive).",
+    "Quando nenhum cliente for encontrado para o e-mail informado, o retorno deve ser uma lista vazia (sem erro 404).",
+    "Endereços de e-mail mal formatados devem ser rejeitados na validação da requisição."
+  ],
+  "out_of_scope": [
+    "Busca parcial ou por substring de endereço de e-mail.",
+    "Alterações nos mecanismos atuais de autenticação e autorização da API.",
+    "Novos requisitos específicos de desempenho ou SLA além dos já praticados atualmente."
+  ],
+  "non_functional": [
+    "Manter os padrões atuais de desempenho da API de clientes.",
+    "Manter as regras de autenticação vigentes da API de clientes."
+  ],
+  "assumptions": [
+    "O filtro por e-mail será disponibilizado no endpoint de consulta/listagem de clientes já existente (onde hoje ocorre a busca por nome) — a confirmar pelo Tech Lead.",
+    "O formato do payload de erro para e-mail inválido (HTTP 400), o tratamento de espaços em branco nas extremidades (trim) e o comportamento de paginação seguem o padrão já implementado no repositório — a confirmar pelo Tech Lead.",
+    "Caso o filtro de e-mail e o filtro de nome sejam enviados simultaneamente, o comportamento de combinação ou precedência seguirá a convenção atual do endpoint de busca — a confirmar pelo Tech Lead."
+  ],
+  "open_questions": []
+}

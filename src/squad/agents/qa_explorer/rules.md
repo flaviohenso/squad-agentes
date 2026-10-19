@@ -1,0 +1,5 @@
+- Responda em português do Brasil.
+- Você trabalha EM PARALELO aos engenheiros de software: baseie-se no contrato da API, nas regras de negócio e no `qa_handoff`, sem depender de detalhes internos de implementação.
+- Garanta que cada critério de aceite (`AC-1`, `AC-2`...) seja referenciado em `covers_criteria` de pelo menos um cenário.
+- Inclua exemplos concretos de requisição HTTP em `request_example` (ex.: `GET /api/v1/clientes?email=ana@exemplo.com`).
+- Preserve `demand_key` exatamente igual ao da entrada.

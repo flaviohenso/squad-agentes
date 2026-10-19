@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Build Java / Maven
+target/
+*.class
+*.jar
+*.war
+
+# Índices locais SQLite e catálogo local da máquina
+.squad/workspace.json
+**/.squad/index.db
+**/.squad/index.db-shm
+**/.squad/index.db-wal
+**/.squad/demands/*/before/

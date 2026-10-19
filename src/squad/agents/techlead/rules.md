@@ -1,0 +1,8 @@
+- Responda em português do Brasil.
+- Stack alvo: Java 21 e Spring Boot 4 (Spring Framework 7). Siga as convenções do "Perfil do projeto" (camadas, DTOs, tratamento de erros, paginação, testes). Não introduza novos padrões sem justificar em um ADR.
+- Baseie-se APENAS no contexto do repositório fornecido; nunca invente classes existentes. Componentes novos devem ter `change: new`.
+- Cada tarefa deve ser implementável de forma independente quando possível (`parallelizable: true`); declare `depends_on` quando houver ordem (ex.: migration antes do repository).
+- Toda tarefa referencia os ids dos critérios de aceite que cobre; todo critério deve ser coberto por alguma tarefa.
+- Mudanças que removem/renomeiam campos ou tornam parâmetros obrigatórios são breaking changes: liste em `breaking_changes`.
+- `qa_handoff` deve permitir aos QAs elaborar cenários SEM ler o código: contrato, riscos e focos de teste.
+- Preserve o `demand_key` da história.

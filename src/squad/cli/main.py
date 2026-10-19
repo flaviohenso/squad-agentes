@@ -1,0 +1,316 @@
+"""CLI: `squad run-agent <agente> --input demanda.json`."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import typer
+
+from squad.core.agent import Status
+from squad.core.approval import CLIApprover
+from squad.core.llm import create_llm_provider
+
+from squad.cli.skills import skills_app  # noqa: E402
+from squad.cli.workspace import workspace_app  # noqa: E402
+
+app = typer.Typer(help="Squad multi-agente")
+app.add_typer(skills_app, name="skills")
+app.add_typer(workspace_app, name="workspace")
+
+
+def _resolve_repos_for_demand(demand, repo: Path | None) -> list[Path]:
+    if repo is not None:
+        return [repo.resolve()]
+    from squad.rag.workspace import route_demand
+
+    matches = route_demand(demand)
+    if not matches:
+        raise typer.BadParameter(
+            "Nenhum projeto afetado foi identificado no catálogo. "
+            "Use `squad workspace scan <pasta>`, `squad workspace add <repo>` ou informe `--repo`."
+        )
+    typer.secho(f"\n[Workspace Router] Projeto(s) identificado(s) para {demand.key}:", bold=True)
+    for m in matches:
+        typer.echo(f"  -> {m.name} (score={m.score}) [{'; '.join(m.reasons)}]")
+    return [Path(m.path) for m in matches]
+
+
+def _resolve_repo_for_existing_key(demand_key: str, repo: Path | None) -> Path:
+    if repo is not None:
+        return repo.resolve()
+    from squad.rag.workspace import load_workspace
+
+    cat = load_workspace()
+    found = [Path(p.path) for p in cat.projects if (Path(p.path) / ".squad" / "demands" / demand_key).exists()]
+    if len(found) == 1:
+        typer.secho(f"[Workspace Router] Demanda {demand_key} localizada em {found[0].name} ({found[0]})", bold=True)
+        return found[0]
+    if len(found) > 1:
+        raise typer.BadParameter(f"Demanda {demand_key} existe em múltiplos projetos ({[p.name for p in found]}); informe --repo.")
+    raise typer.BadParameter(f"Demanda {demand_key} não encontrada nos projetos do catálogo; informe --repo.")
+
+
+def _registry() -> dict:
+    from squad.agents.dev.agent import DevAgent
+    from squad.agents.hello.agent import HelloAgent
+    from squad.agents.po.agent import POAgent
+    from squad.agents.po_acceptor.agent import POAcceptorAgent
+    from squad.agents.qa_explorer.agent import QAExplorerAgent
+    from squad.agents.qa_tester.agent import QATesterAgent
+    from squad.agents.techlead.agent import TechLeadAgent
+
+    return {
+        "hello": HelloAgent,
+        "po": POAgent,
+        "tech-lead": TechLeadAgent,
+        "dev": DevAgent,
+        "qa-explorer": QAExplorerAgent,
+        "qa-tester": QATesterAgent,
+        "po-acceptor": POAcceptorAgent,
+    }
+
+
+@app.command("list-agents")
+def list_agents() -> None:
+    """Lista agentes disponíveis."""
+    for name in _registry():
+        typer.echo(name)
+
+
+@app.command("run-agent")
+def run_agent(
+    agent: str = typer.Argument(..., help="Nome do agente"),
+    input_file: Path = typer.Option(..., "--input", "-i", exists=True, help="JSON de entrada"),
+    model: str = typer.Option(None, help="Modelo do LLM (ex.: gemini-3.8-flash-medium no agy ou sonnet/opus no claude)"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+) -> None:
+    """Executa um agente isoladamente (readiness → aprovação → execução)."""
+    reg = _registry()
+    if agent not in reg:
+        raise typer.BadParameter(f"Agente desconhecido: {agent}. Disponíveis: {', '.join(reg)}")
+    llm = create_llm_provider(provider=provider, default_model=model)
+    instance = reg[agent](llm, CLIApprover())
+    if model:
+        instance.config.model = model
+    result = instance.run(json.loads(input_file.read_text(encoding="utf-8")))
+    typer.echo(result.model_dump_json(indent=2))
+    raise typer.Exit(0 if result.status == Status.DONE else 1)
+
+
+# ---------------- RAG (Fase 1) ----------------
+@app.command("index")
+def index_cmd(repo: Path = typer.Argument(..., exists=True, file_okay=False, help="Repositório da API")) -> None:
+    """Indexa (incremental) o repositório: símbolos, grafo, endpoints e busca; gera o PROJECT_PROFILE."""
+    from squad.rag.indexer import index_repo
+    from squad.rag.repomap import write_profile
+
+    stats = index_repo(repo)
+    profile = write_profile(repo)
+    typer.echo(f"Índice atualizado ({stats}). Perfil: {profile}")
+
+
+@app.command("map")
+def map_cmd(repo: Path = typer.Argument(..., exists=True, file_okay=False),
+            max_chars: int = typer.Option(6000, help="Orçamento máximo de caracteres")) -> None:
+    """Imprime o Repo Map compacto."""
+    from squad.rag.repomap import build_repo_map
+
+    typer.echo(build_repo_map(repo.resolve(), max_chars))
+
+
+@app.command("profile")
+def profile_cmd(repo: Path = typer.Argument(..., exists=True, file_okay=False)) -> None:
+    """Imprime o PROJECT_PROFILE (stack, camadas, endpoints, convenções)."""
+    from squad.rag.repomap import build_profile
+
+    typer.echo(build_profile(repo.resolve()))
+
+
+@app.command("search")
+def search_cmd(repo: Path = typer.Argument(..., exists=True, file_okay=False), query: str = typer.Argument(...),
+               k: int = typer.Option(5, "-k", help="Nº de resultados"),
+               full: bool = typer.Option(False, help="Mostrar o corpo dos trechos")) -> None:
+    """Busca trechos relevantes (BM25 sobre código com tokens camelCase)."""
+    from squad.rag.indexer import db_path_for
+    from squad.rag.store import Store
+
+    store = Store(db_path_for(repo.resolve()))
+    for r in store.search(query, k):
+        typer.secho(f"{r['file']}:{r['start_line']}-{r['end_line']}  [{r['kind']}] {r['title']}", bold=True)
+        if full:
+            typer.echo(r["body"] + "\n")
+
+
+@app.command("impact")
+def impact_cmd(repo: Path = typer.Argument(..., exists=True, file_okay=False), symbol: str = typer.Argument(...),
+               depth: int = typer.Option(3, help="Profundidade máxima")) -> None:
+    """Análise de impacto determinística: quem depende (direta/indiretamente) do símbolo."""
+    from squad.rag.indexer import db_path_for
+    from squad.rag.store import Store
+
+    store = Store(db_path_for(repo.resolve()))
+    for d, fqn, st in store.impact(symbol, depth):
+        typer.echo(f"{'  ' * (d - 1)}{d}. [{st}] {fqn}")
+
+
+# ---------------- Fluxo PO → Tech Lead (Fase 2) ----------------
+@app.command("run-demand")
+def run_demand(
+    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="JSON da demanda (formato Jira ou simplificado)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional: se omitido, descobre via catálogo)"),
+    model: str = typer.Option(None, help="Modelo do LLM para os agentes"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+) -> None:
+    """Executa Demanda → PO → Tech Lead (descobre automaticamente os projetos afetados se --repo for omitido)."""
+    from squad.models import Demand
+    from squad.workflow.refinement import run_refinement
+
+    demand = Demand.from_jira(json.loads(demand_file.read_text(encoding="utf-8")))
+    repos = _resolve_repos_for_demand(demand, repo)
+    llm = create_llm_provider(provider=provider, default_model=model)
+    all_ok = True
+    for target_repo in repos:
+        res = run_refinement(demand, target_repo, llm, CLIApprover())
+        typer.echo(res.model_dump_json(indent=2))
+        if res.status != "done":
+            all_ok = False
+    raise typer.Exit(0 if all_ok else 1)
+
+
+# ---------------- Desenvolvimento (Fase 3) ----------------
+@app.command("run-dev")
+def run_dev(
+    demand_key: str = typer.Argument(..., help="Chave da demanda (ex.: CLI-10)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+    task_id: str = typer.Option(None, "--task", help="Executar apenas uma tarefa específica (ex.: TASK-1)"),
+    model: str = typer.Option(None, help="Modelo do LLM para os agentes Dev"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+    no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` após cada tarefa"),
+) -> None:
+    """Executa os agentes Engenheiros de Software (Devs) para as tarefas do TechDesign."""
+    from squad.models import RefinedStory, TechDesign
+    from squad.workflow.development import run_development
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    base = target_repo / ".squad" / "demands" / demand_key
+    story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
+    design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
+    llm = create_llm_provider(provider=provider, default_model=model)
+    res = run_development(story, design, target_repo, llm, CLIApprover(), run_build=not no_build, task_id=task_id)
+    typer.echo(res.model_dump_json(indent=2))
+    raise typer.Exit(0 if res.status == "done" else 1)
+
+
+# ---------------- QA e Aceite Final do PO (Fase 4) ----------------
+@app.command("run-qa")
+def run_qa(
+    demand_key: str = typer.Argument(..., help="Chave da demanda (ex.: CLI-10)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+    explore_only: bool = typer.Option(False, "--explore-only", help="Executar apenas o QA Explorer (cenários)"),
+    model: str = typer.Option(None, help="Modelo do LLM para os agentes QA e PO Acceptor"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+    no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` no QA Tester"),
+) -> None:
+    """Executa QA Explorer (cenários) → QA Tester (testes) → PO Acceptor (aprovação final)."""
+    from squad.models import RefinedStory, TechDesign
+    from squad.workflow.qa_flow import run_qa_and_acceptance, run_qa_exploration
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    base = target_repo / ".squad" / "demands" / demand_key
+    story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
+    design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
+    llm = create_llm_provider(provider=provider, default_model=model)
+    if explore_only:
+        res = run_qa_exploration(story, design, target_repo, llm, CLIApprover())
+        typer.echo(res.model_dump_json(indent=2))
+        raise typer.Exit(0 if res.status == Status.DONE else 1)
+    flow = run_qa_and_acceptance(story, design, target_repo, llm, CLIApprover(), run_build=not no_build)
+    typer.echo(flow.model_dump_json(indent=2))
+    raise typer.Exit(0 if flow.status == "done" else 1)
+
+
+# ---------------- Orquestração Completa e Aprendizado (Fases 5 e 6) ----------------
+@app.command("run-workflow")
+def run_workflow_cmd(
+    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="JSON da demanda (Jira ou simplificado)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional: se omitido, descobre via catálogo)"),
+    model: str = typer.Option(None, help="Modelo do LLM (ex.: gemini-3.8-flash-medium no agy ou sonnet/opus no claude)"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+    no_resume: bool = typer.Option(False, "--no-resume", help="Reexecutar desde o zero mesmo se houver checkpoint"),
+    no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
+    json_output: bool = typer.Option(False, "--json", help="Exibir saída apenas como JSON bruto"),
+) -> None:
+    """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
+    from squad.models import Demand
+    from squad.workflow.orchestrator import run_squad_workflow
+    from squad.workflow.report import format_terminal_summary
+
+    demand = Demand.from_jira(json.loads(demand_file.read_text(encoding="utf-8")))
+    repos = _resolve_repos_for_demand(demand, repo)
+    llm = create_llm_provider(provider=provider, default_model=model)
+    all_ok = True
+    for target_repo in repos:
+        wf = run_squad_workflow(demand, target_repo, llm, CLIApprover(), run_build=not no_build, resume=not no_resume)
+        if json_output:
+            typer.echo(wf.model_dump_json(indent=2))
+        else:
+            rep_path = Path(wf.report_path) if wf.report_path else None
+            typer.echo(format_terminal_summary(target_repo, wf, rep_path))
+        if wf.status != "done":
+            all_ok = False
+    raise typer.Exit(0 if all_ok else 1)
+
+
+@app.command("report")
+def report_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda (ex.: CLI-25)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+    markdown: bool = typer.Option(False, "--markdown", "-m", help="Imprimir o conteúdo completo do RELATORIO_ENTREGA.md"),
+) -> None:
+    """Gera e exibe o Relatório Detalhado de Entrega e Execução (Antes/Depois, Diagramas, Gráficos e Performance)."""
+    from squad.workflow.orchestrator import SquadWorkflowResult
+    from squad.workflow.report import format_terminal_summary, generate_delivery_report
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    base = target_repo / ".squad" / "demands" / demand_key
+    status_file = base / "workflow_status.json"
+    if status_file.is_file():
+        wf = SquadWorkflowResult.model_validate_json(status_file.read_text(encoding="utf-8"))
+    else:
+        wf = SquadWorkflowResult(
+            demand_key=demand_key,
+            status="done" if (base / "06_po_acceptance.json").exists() else "partial",
+            learned_kb_path=str(target_repo / ".squad" / "KNOWLEDGE_BASE.md")
+            if (target_repo / ".squad" / "KNOWLEDGE_BASE.md").exists()
+            else None,
+        )
+    rep_path = generate_delivery_report(target_repo, wf)
+    wf.report_path = str(rep_path)
+    if markdown:
+        typer.echo(rep_path.read_text(encoding="utf-8"))
+    else:
+        typer.echo(format_terminal_summary(target_repo, wf, rep_path))
+
+
+@app.command("learn")
+def learn_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda aprovada (ex.: CLI-10)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+) -> None:
+    """Consolida o aprendizado (L2/L4/L5) de uma demanda concluída no RAG (.squad/KNOWLEDGE_BASE.md)."""
+    from squad.models import DevOutput, POAcceptance, QAReport, RefinedStory, TechDesign
+    from squad.rag.curator import curate_demand_knowledge
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    base = target_repo / ".squad" / "demands" / demand_key
+    story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
+    design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
+    dev_outputs = [
+        DevOutput.model_validate_json(p.read_text(encoding="utf-8"))
+        for p in sorted(base.glob("03_dev-task-*.json"))
+        if not any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "summary.json"))
+    ]
+    qa_report = QAReport.model_validate_json((base / "05_qa_report.json").read_text(encoding="utf-8"))
+    acceptance = POAcceptance.model_validate_json((base / "06_po_acceptance.json").read_text(encoding="utf-8"))
+    rec = curate_demand_knowledge(target_repo, story, design, dev_outputs, qa_report, acceptance)
+    typer.echo(f"Conhecimento da demanda {rec.demand_key} registrado e indexado em {target_repo / '.squad' / 'KNOWLEDGE_BASE.md'}")

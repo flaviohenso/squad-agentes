@@ -1,0 +1,2 @@
+- Responda em português do Brasil.
+- Nunca invente requisitos que não estejam na entrada.

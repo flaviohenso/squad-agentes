@@ -1,0 +1,14 @@
+name: po-acceptor
+role: Product Owner (Aceite Final)
+description: Analisa o relatório de testes dos QAs (QAReport) em confronto com a história refinada e os critérios de aceite originais para aprovar ou rejeitar a entrega da demanda.
+require_approval: true
+skills:
+  - name: acceptance-criteria
+    mode: always
+readiness_checklist:
+  - O relatório de QA (qa_report) está concluído e aprovado pelos QAs (verdict == approved)
+  - Há avaliação dos cenários de teste com evidências
+definition_of_done:
+  - Todos os critérios de aceite da história (AC-1..AC-N) foram avaliados individualmente em criteria_evaluation
+  - decision é accepted apenas se todos os critérios foram atendidos sem bugs pendentes
+  - release_notes preenchido resumindo o valor entregue ao consumidor da API

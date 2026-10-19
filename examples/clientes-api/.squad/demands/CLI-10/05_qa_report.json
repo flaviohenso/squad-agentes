@@ -1,0 +1,63 @@
+{
+  "demand_key": "CLI-10",
+  "verdict": "approved",
+  "summary": "Auditoria de qualidade e execução dos testes concluída com aprovação total para a demanda CLI-10. Todos os critérios de aceite (AC-1 a AC-5) e cenários planejados (SC-1 a SC-9) foram plenamente atendidos pela implementação em produção e verificados pela suíte de testes automatizados (25 testes executados com 0 falhas).",
+  "build_passed": true,
+  "scenario_results": [
+    {
+      "scenario_id": "SC-1",
+      "status": "passed",
+      "evidence": "ClienteIntegrationTest#deveEncontrarClientePorEmailExato e ClienteRepositoryTest#deveEncontrarClientePorEmailComCorrespondenciaExata validam a busca exata retornando HTTP 200 e os dados corretos do cliente."
+    },
+    {
+      "scenario_id": "SC-2",
+      "status": "passed",
+      "evidence": "ClienteIntegrationTest#deveEncontrarClientePorEmailIgnorandoMaiusculasEMinusculas e ClienteRepositoryTest#deveEncontrarClientePorEmailIgnorandoMaiusculasEMinusculas comprovam o funcionamento case-insensitive com findByEmailIgnoreCase."
+    },
+    {
+      "scenario_id": "SC-3",
+      "status": "passed",
+      "evidence": "ClienteIntegrationTest#deveRetornarListaVaziaParaEmailInexistente e ClienteRepositoryTest#deveRetornarPaginaVaziaQuandoEmailNaoExistir comprovam retorno de HTTP 200 com array de conteúdo vazio sem lançar 404."
+    },
+    {
+      "scenario_id": "SC-4",
+      "status": "passed",
+      "evidence": "A anotação @Email no ClienteController combinada ao @Validated e ao GlobalExceptionHandler assegura retorno HTTP 400 ProblemDetail para e-mails sem domínio, verificado em ClienteIntegrationTest#deveRetornar400ParaEmailComFormatoInvalido."
+    },
+    {
+      "scenario_id": "SC-5",
+      "status": "passed",
+      "evidence": "ClienteControllerTest#listarPorEmailInvalidoRetorna400ProblemDetail e ClienteIntegrationTest#deveRetornar400ParaEmailComFormatoInvalido comprovam a rejeição imediata com HTTP 400 ProblemDetail para strings sem padrão de e-mail."
+    },
+    {
+      "scenario_id": "SC-6",
+      "status": "passed",
+      "evidence": "ClienteIntegrationTest#naoDeveRetornarClienteParaTrechoParcialDeEmail e ClienteRepositoryTest#naoDeveRetornarClienteQuandoBuscaForPorTrechoParcialDoEmail confirmam que correspondências parciais válidas sintaticamente retornam página vazia."
+    },
+    {
+      "scenario_id": "SC-7",
+      "status": "passed",
+      "evidence": "ClienteServiceTest#deveListarClientesFiltrandoPorEmailComTrim valida a sanitização com trim() de espaços em branco antes da consulta ao repositório."
+    },
+    {
+      "scenario_id": "SC-8",
+      "status": "passed",
+      "evidence": "ClienteServiceTest#devePriorizarFiltroPorEmailQuandoNomeEEmailForemInformados e ClienteControllerTest comprovam a coexistência e priorização de filtros com suporte a Pageable."
+    },
+    {
+      "scenario_id": "SC-9",
+      "status": "passed",
+      "evidence": "O uso de consultas derivadas com parâmetros vinculados no ClienteRepository (Spring Data JPA) previne injeção e interpretação de curingas, enquanto a validação @Email descarta sintaxes anômalas com HTTP 400."
+    }
+  ],
+  "criteria_covered": [
+    "AC-1",
+    "AC-2",
+    "AC-3",
+    "AC-4",
+    "AC-5"
+  ],
+  "bugs": [],
+  "additional_test_changes": [],
+  "notes": "A cobertura de testes existente abrange todos os níveis da pirâmide (Repository, Service, Controller e Integração), respeitando rigorosamente os padrões de Spring Boot 4 e Java 21 com ProblemDetail (RFC 9457), validação de query params com @Validated e sem regressões contratuais."
+}

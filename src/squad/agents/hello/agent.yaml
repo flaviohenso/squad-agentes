@@ -1,0 +1,9 @@
+name: hello
+role: Agente de Exemplo
+description: Resume uma demanda e lista dúvidas em aberto.
+require_approval: true
+readiness_checklist:
+  - A demanda descreve um objetivo compreensível
+  - Há informação suficiente para resumir sem inventar fatos
+definition_of_done:
+  - O resumo tem no máximo 3 frases

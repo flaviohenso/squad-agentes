@@ -1,0 +1,39 @@
+{
+  "demand_key": "CLI-25",
+  "decision": "accepted",
+  "summary": "Demanda CLI-25 aprovada com sucesso no aceite final de produto. Todos os critérios de aceite (AC-1 a AC-6) foram rigorosamente testados e comprovados pela equipe de QA, cobrindo tanto os fluxos de sucesso e regras de negócio (reativação idempotente e filtragem por status) quanto cenários de exceção e retrocompatibilidade, sem ocorrência de bugs pendentes.",
+  "criteria_evaluation": [
+    {
+      "criterion_id": "AC-1",
+      "met": true,
+      "evidence": "Comprovado pelo cenário SC-1 nos testes unitários e de integração (ClienteControllerTest#reativarClienteRetorna200ComClienteReativado, ClienteServiceTest#deveReativarClienteInativoComSucesso e ClienteIntegrationTest#deveReativarClienteInativoComSucesso), confirmando que a requisição de reativação atualiza o status para ativo=true e responde HTTP 200 com os dados atualizados."
+    },
+    {
+      "criterion_id": "AC-2",
+      "met": true,
+      "evidence": "Comprovado pelo cenário SC-2 nos testes ClienteControllerTest#reativarClienteJaAtivoRetorna200Idempotente, ClienteServiceTest#deveReativarClienteJaAtivoDeFormaIdempotente e ClienteIntegrationTest#deveReativarClienteJaAtivoDeFormaIdempotente, garantindo a idempotência da operação e resposta HTTP 200 sem erros ao reativar cliente já ativo."
+    },
+    {
+      "criterion_id": "AC-3",
+      "met": true,
+      "evidence": "Comprovado pelo cenário SC-3 através de ClienteControllerTest#reativarClienteInexistenteRetorna404ProblemDetail, ClienteServiceTest#deveLancarExcecaoAoReativarClienteInexistente e ClienteIntegrationTest#deveRetornar404AoReativarClienteInexistente, assegurando o retorno de HTTP 404 no padrão ProblemDetail (RFC 9457) quando o cliente não é localizado."
+    },
+    {
+      "criterion_id": "AC-4",
+      "met": true,
+      "evidence": "Comprovado pelo cenário SC-5 através dos testes ClienteRepositoryTest#deveRetornarApenasClientesAtivosAoConsultarPorStatusAtivoVerdadeiro, ClienteServiceTest#deveListarClientesFiltrandoPorAtivoTrue, ClienteControllerTest#listarComFiltroAtivoTrueRetorna200 e ClienteIntegrationTest#deveListarApenasClientesAtivosComFiltroAtivoTrue, confirmando a listagem exclusiva de clientes ativos quando ativo=true."
+    },
+    {
+      "criterion_id": "AC-5",
+      "met": true,
+      "evidence": "Comprovado pelo cenário SC-6 por meio de ClienteRepositoryTest#deveRetornarApenasClientesInativosAoConsultarPorStatusAtivoFalso, ClienteServiceTest#deveListarClientesFiltrandoPorAtivoFalse, ClienteControllerTest#listarComFiltroAtivoFalseRetorna200 e ClienteIntegrationTest#deveListarApenasClientesInativosComFiltroAtivoFalse, garantindo o retorno exclusivo de inativos quando ativo=false."
+    },
+    {
+      "criterion_id": "AC-6",
+      "met": true,
+      "evidence": "Comprovado pelo cenário SC-7 através de ClienteRepositoryTest#deveRetornarTodosOsClientesSemFiltrarPorStatus, ClienteServiceTest#deveManterComportamentoLegadoAoListarSemFiltroAtivo, ClienteControllerTest#listarSemFiltroAtivoRetorna200 e ClienteIntegrationTest#deveListarTodosOsClientesSemFiltroAtivo, garantindo total retrocompatibilidade e resposta HTTP 200 quando o parâmetro ativo é omitido."
+    }
+  ],
+  "rejection_reasons": [],
+  "release_notes": "### Novidades da API de Clientes (CLI-25)\n\n1. **Novo Endpoint de Reativação de Clientes:**\n   - Disponibilizado o endpoint `PATCH /api/v1/clientes/{id}/reativar` para reativação imediata de cadastros inativos.\n   - A operação é idempotente: caso o cliente já esteja ativo, o sistema mantém o status e responde `200 OK` com os dados do cliente.\n   - Se o identificador informado não for encontrado, é retornado `404 Not Found` no formato padrão RFC 9457 (ProblemDetail).\n\n2. **Filtro por Status de Ativação na Listagem:**\n   - O endpoint `GET /api/v1/clientes` agora aceita o parâmetro de query opcional `ativo` (valores aceitos: `true` ou `false`), permitindo segmentar a consulta entre clientes ativos e inativos.\n   - O novo filtro é perfeitamente combinável com os parâmetros pré-existentes de busca por nome e paginação.\n\n3. **Retrocompatibilidade:**\n   - Integrações legadas que realizam chamadas sem informar o parâmetro `ativo` mantêm integralmente o comportamento anterior, sem qualquer impacto de quebra de contrato."
+}
