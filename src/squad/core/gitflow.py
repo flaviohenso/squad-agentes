@@ -74,6 +74,7 @@ def ensure_squad_gitignore(repo: Path) -> Path:
         "index.db-shm",
         "index.db-wal",
         "demands/*/before/",
+        "git/",
     ]
     existing = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     updated = list(existing)
@@ -88,20 +89,47 @@ def ensure_squad_gitignore(repo: Path) -> Path:
 class GitFlowManager:
     """Gerencia branches, commits atômicos por tarefa e abertura de Pull Request no repositório alvo."""
 
-    def __init__(self, repo: str | Path, init_if_missing: bool = False):
+    def __init__(self, repo: str | Path, init_if_missing: bool = True):
         self.repo = Path(repo).resolve()
         self.init_if_missing = init_if_missing
 
-    def is_git_repo(self) -> bool:
-        """Retorna True somente se o próprio diretório `self.repo` possuir `.git` (isolado de diretórios pais)."""
-        return (self.repo / ".git").exists()
+    @property
+    def _nested_git_dir(self) -> Path:
+        return self.repo / ".squad" / "git"
 
-    def _run_git(self, args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _uses_nested_git_dir(self) -> bool:
+        return not (self.repo / ".git").exists() and (self._nested_git_dir / "HEAD").exists()
+
+    def is_git_repo(self) -> bool:
+        """Retorna True se o repositório possuir `.git` próprio ou `.squad/git` isolado."""
+        return (self.repo / ".git").exists() or self._uses_nested_git_dir()
+
+    def _is_inside_parent_git_worktree(self) -> bool:
+        if (self.repo / ".git").exists():
+            return False
+        res = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=str(self.repo),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        return res.returncode == 0 and res.stdout.strip() == "true"
+
+    def _run_git(
+        self,
+        args: list[str],
+        check: bool = True,
+        force_nested: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
         import os
 
         env = os.environ.copy()
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
+        if force_nested or self._uses_nested_git_dir():
+            env["GIT_DIR"] = str(self._nested_git_dir)
+            env["GIT_WORK_TREE"] = str(self.repo)
         return subprocess.run(
             ["git", *args],
             cwd=str(self.repo),
@@ -115,17 +143,35 @@ class GitFlowManager:
         )
 
     def ensure_repo(self) -> bool:
-        """Garante que o repositório possui `.git` próprio (inicializando se `init_if_missing=True`)."""
+        """Garante que o repositório possui controle Git próprio (em `.git` ou `.squad/git` se aninhado)."""
         ensure_squad_gitignore(self.repo)
         if self.is_git_repo():
             self._ensure_git_identity()
             return True
         if not self.init_if_missing:
             return False
-        self._run_git(["init", "-b", "main"], check=False)
+
+        use_nested = self._is_inside_parent_git_worktree()
+        parent_origin = ""
+        if use_nested:
+            parent_res = subprocess.run(
+                ["git", "remote", "get-url", "origin"],
+                cwd=str(self.repo),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if parent_res.returncode == 0:
+                parent_origin = parent_res.stdout.strip()
+            self._nested_git_dir.mkdir(parents=True, exist_ok=True)
+
+        self._run_git(["init", "-b", "main"], check=False, force_nested=use_nested)
         if not self.is_git_repo():
-            self._run_git(["init"], check=True)
+            self._run_git(["init"], check=True, force_nested=use_nested)
         self._ensure_git_identity()
+        if parent_origin and not self.get_remote_url("origin"):
+            self._run_git(["remote", "add", "origin", parent_origin], check=False)
+
         # Cria commit inicial caso o repositório recém-inicializado não tenha HEAD
         head_check = self._run_git(["rev-parse", "--verify", "HEAD"], check=False)
         if head_check.returncode != 0:

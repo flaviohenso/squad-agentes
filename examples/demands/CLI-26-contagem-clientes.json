@@ -1,0 +1,14 @@
+{
+  "key": "CLI-26",
+  "title": "Endpoint de contagem de clientes com filtro opcional por status ativo",
+  "description": "Como consumidor da API de clientes (clientes-api), preciso de um endpoint leve GET /api/v1/clientes/contagem no ClienteController que retorne o total de clientes cadastrados no banco de dados através do ClienteService e ClienteRepository. O endpoint deve aceitar o query param opcional `ativo` (Boolean): quando `ativo` não for informado, retorna o total geral de clientes (`repository.count()`); quando `ativo=true` ou `ativo=false`, retorna apenas a quantidade de clientes com aquele status (`repository.countByAtivo(ativo)`). A resposta HTTP 200 OK deve retornar um JSON simples `{\"total\": <numero>}` (via record DTO `ClienteContagemResponse(long total)`).",
+  "issue_type": "Story",
+  "priority": "Medium",
+  "reporter": "Time de Produto",
+  "labels": ["clientes", "api", "metricas"],
+  "acceptance_criteria": [
+    "GET /api/v1/clientes/contagem sem parâmetros deve retornar HTTP 200 OK com {\"total\": N} correspondente ao total de clientes cadastrados.",
+    "GET /api/v1/clientes/contagem?ativo=true deve retornar HTTP 200 OK apenas com a quantidade de clientes ativos.",
+    "GET /api/v1/clientes/contagem?ativo=false deve retornar HTTP 200 OK apenas com a quantidade de clientes inativos."
+  ]
+}
