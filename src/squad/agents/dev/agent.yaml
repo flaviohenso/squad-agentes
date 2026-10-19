@@ -6,6 +6,8 @@ max_retries: 2
 skills:
   - name: spring-boot-4-dev
     mode: always
+  - name: gitflow
+    mode: always
   - name: api-design-and-code-reviewer
     mode: index
   - name: java-design-patterns-reviewer
@@ -16,5 +18,6 @@ readiness_checklist:
   - Há contexto suficiente do desenho técnico ou arquivos-alvo para implementar sem adivinhar regras de negócio
 definition_of_done:
   - O código gerado compila sem erros e respeita Java 21 / Spring Boot 4
-  - Cada arquivo em changes contém o código-fonte completo (sem omissões ou comentários '// resto do código')
+  - "Cada arquivo em changes contém o código-fonte completo (sem omissões ou comentários '// resto do código')"
   - Os testes existentes e novos passam no build Maven
+  - "O campo commit_message está preenchido no padrão Conventional Commits (<tipo>(<DEMAND_KEY>): [<TASK_ID>] <descrição>)"

@@ -151,6 +151,7 @@ class DevInput(BaseModel):
     approach: str
     api_contract: list[ApiEndpoint] = []
     acceptance_criteria: list[AcceptanceCriterion] = []
+    branch_name: str = ""
 
 
 class FileChange(BaseModel):
@@ -164,6 +165,12 @@ class DevOutput(BaseModel):
     summary: str
     changes: list[FileChange] = Field(min_length=1)
     tests_added_or_updated: list[str] = []
+    commit_message: str = Field(
+        default="",
+        description="Mensagem de commit no padrão Conventional Commits (ex.: feat(CLI-25): [TASK-1] descrição curta)",
+    )
+    branch_name: str = ""
+    commit_hash: str = ""
     notes: str = ""
 
 

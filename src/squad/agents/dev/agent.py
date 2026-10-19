@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 
 from squad.core.agent import BaseAgent, Usage
 from squad.core.approval import Approver
+from squad.core.gitflow import GitFlowManager, format_conventional_commit
 from squad.core.llm import LLMError, LLMProvider, extract_json
 from squad.core.sandbox import BuildRunner, apply_changes, restore_snapshot, snapshot_files
 from squad.models import DevInput, DevOutput
@@ -28,6 +29,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         builder: BuildRunner | None = None,
         run_build: bool = True,
         context_chars: int = 16000,
+        gitflow: GitFlowManager | None = None,
         **kw,
     ):
         super().__init__(llm, approver, **kw)
@@ -35,6 +37,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         self.builder = builder or BuildRunner()
         self.run_build = run_build
         self.context_chars = context_chars
+        self.gitflow = gitflow or GitFlowManager(self.repo)
 
     def gather_context(self, data: BaseModel) -> str:
         inp: DevInput = data  # type: ignore[assignment]
@@ -84,6 +87,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         return seen[:10]
 
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
+        inp_model: DevInput = data  # type: ignore[assignment]
         errors: list[str] = []
         base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
         prompt = base_prompt
@@ -100,6 +104,10 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 continue
 
             if not self.run_build:
+                out.commit_message = format_conventional_commit(
+                    inp_model.demand_key, inp_model.task.id, out.summary, out.commit_message
+                )
+                out.branch_name = inp_model.branch_name or self.gitflow.current_branch()
                 return out, []
 
             paths = [ch.path for ch in out.changes]
@@ -115,7 +123,6 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
 
             build = self.builder.run(self.repo)
             if build.ok:
-                inp_model: DevInput = data  # type: ignore[assignment]
                 before_root = self.repo / ".squad" / "demands" / inp_model.demand_key / "before"
                 for rel, raw in snap.items():
                     b_file = before_root / rel
@@ -123,6 +130,16 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                         b_file.parent.mkdir(parents=True, exist_ok=True)
                         b_file.write_bytes(raw)
                 index_repo(self.repo)
+                commit_msg, commit_hash = self.gitflow.commit_task_changes(
+                    demand_key=inp_model.demand_key,
+                    task_id=inp_model.task.id,
+                    task_title=inp_model.task.title,
+                    changes=out.changes,
+                    raw_commit_message=out.commit_message,
+                )
+                out.commit_message = commit_msg
+                out.commit_hash = commit_hash
+                out.branch_name = inp_model.branch_name or self.gitflow.current_branch()
                 return out, []
 
             restore_snapshot(self.repo, snap)

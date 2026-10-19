@@ -4,6 +4,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from enum import Enum
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -30,12 +32,24 @@ class Approver(ABC):
     @abstractmethod
     def request(self, presentation: Presentation) -> ApprovalResult: ...
 
+    def ask_git_strategy(self, repo_name: str, main_branch: str = "main") -> Literal["gitflow", "trunk-based"]:
+        """Pergunta ao humano se o repositório utiliza Git Flow ou Trunk-Based quando a branch develop não existe."""
+        return "gitflow"
+
 
 class AutoApprover(Approver):
     """Aprova tudo. Apenas para testes/CI — nunca como padrão."""
 
+    def __init__(self, default_git_strategy: Literal["gitflow", "trunk-based"] = "gitflow"):
+        self.default_git_strategy: Literal["gitflow", "trunk-based"] = default_git_strategy
+        self.git_strategy_asked_count: int = 0
+
     def request(self, presentation: Presentation) -> ApprovalResult:
         return ApprovalResult(decision=Decision.APPROVE)
+
+    def ask_git_strategy(self, repo_name: str, main_branch: str = "main") -> Literal["gitflow", "trunk-based"]:
+        self.git_strategy_asked_count += 1
+        return self.default_git_strategy
 
 
 class CLIApprover(Approver):
@@ -56,3 +70,20 @@ class CLIApprover(Approver):
                 return ApprovalResult(decision=Decision.REJECT, feedback=typer.prompt("Motivo", default=""))
             if ans in ("e", "editar"):
                 return ApprovalResult(decision=Decision.EDIT, feedback=typer.prompt("Instruções adicionais"))
+
+    def ask_git_strategy(self, repo_name: str, main_branch: str = "main") -> Literal["gitflow", "trunk-based"]:
+        import typer
+
+        typer.secho(f"\n=== Configuração de Versionamento Git · {repo_name} ===", bold=True)
+        typer.echo(
+            f"A branch 'develop' não foi encontrada no repositório '{repo_name}'.\n"
+            f"Informe qual estratégia de branches este projeto utiliza:\n"
+            f"  [g] Git Flow    -> cria a branch 'develop' a partir de '{main_branch}' e ramifica dela\n"
+            f"  [t] Trunk-Based -> NÃO cria 'develop'; ramifica diretamente de '{main_branch}'"
+        )
+        while True:
+            ans = typer.prompt("Estratégia do projeto? [g]itflow / [t]runk-based").strip().lower()
+            if ans in ("g", "gitflow", "git-flow"):
+                return "gitflow"
+            if ans in ("t", "trunk", "trunk-based", "trunkbased", "trackbased", "track-based"):
+                return "trunk-based"

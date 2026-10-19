@@ -18,6 +18,7 @@ from squad.agents.qa_tester.agent import QATesterAgent
 from squad.agents.techlead.agent import TechLeadAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver
+from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
 from squad.models import (
@@ -48,6 +49,10 @@ class SquadWorkflowResult(BaseModel):
     stopped_at: str | None = None
     qa_dev_cycles: int = 0
     po_tl_cycles: int = 0
+    git_strategy: str = ""
+    base_branch: str = ""
+    branch_name: str = ""
+    pr_url: str = ""
     learned_kb_path: str | None = None
     report_path: str | None = None
     gaps: list[str] = []
@@ -91,6 +96,7 @@ def run_squad_workflow(
     parallel_explore_and_dev: bool = False,
     on_Complete_hook: Callable[[SquadWorkflowResult], None] | None = None,
     out_dir: Path | None = None,
+    gitflow: GitFlowManager | None = None,
 ) -> SquadWorkflowResult:
     """Executa o grafo completo da Squad com checkpoints em disco e loop QA↔Dev."""
     repo = Path(repo).resolve()
@@ -233,6 +239,14 @@ def run_squad_workflow(
             )
         )
 
+    # Preparação de Git Flow / Trunk-Based antes da execução dos Devs
+    gf = gitflow or GitFlowManager(repo)
+    branch_info = gf.prepare_demand_branch(demand, approver)
+    if branch_info.enabled:
+        wf.git_strategy = branch_info.strategy
+        wf.base_branch = branch_info.base_branch
+        wf.branch_name = branch_info.branch_name
+
     # 3. Fan-out: Devs (por tarefa) ‖ QA Explorer (elaboração de cenários)
     ac_by_id = {ac.id: ac for ac in story.acceptance_criteria}
     dev_outputs: list[DevOutput] = []
@@ -275,7 +289,7 @@ def run_squad_workflow(
                     )
                     continue
                 t0 = time.perf_counter()
-                dev = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build)
+                dev = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, gitflow=gf)
                 dev.config.name = agent_name
                 covered = [ac_by_id[cid] for cid in t.covers_criteria if cid in ac_by_id] or story.acceptance_criteria
                 r = dev.run(
@@ -286,6 +300,7 @@ def run_squad_workflow(
                         approach=design.approach,
                         api_contract=design.api_contract,
                         acceptance_criteria=covered,
+                        branch_name=branch_info.branch_name,
                     )
                 )
                 dt = time.perf_counter() - t0
@@ -307,12 +322,16 @@ def run_squad_workflow(
                 outputs.append(r.output)
                 art = _save(out, f"03_{agent_name}.json", r.output)
                 wf.artifacts.append(art)
+                commit_info = f" | commit `{r.output.commit_hash}` ({r.output.commit_message})" if r.output.commit_hash else ""
                 dev_steps.append(
                     StepExecutionRecord(
                         agent=agent_name,
                         role=f"Engenheiro de Software ({t.id})",
                         status="done",
-                        summary=f"{t.title} — {len(r.output.changes)} arquivo(s) alterado(s), {len(r.output.tests_added_or_updated)} teste(s).",
+                        summary=(
+                            f"{t.title} — {len(r.output.changes)} arquivo(s) alterado(s), "
+                            f"{len(r.output.tests_added_or_updated)} teste(s){commit_info}."
+                        ),
                         duration_seconds=dt,
                         input_tokens=r.usage.input_tokens,
                         output_tokens=r.usage.output_tokens,
@@ -473,7 +492,7 @@ def run_squad_workflow(
             # Loop QA → Dev: cria tarefa de bugfix e executa o DevAgent
             bug_task = _bugfix_task_from_bugs(qa_report.bugs, cycle, list(ac_by_id.keys()))
             t0_fix = time.perf_counter()
-            fix_agent = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build)
+            fix_agent = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, gitflow=gf)
             fix_agent.config.name = f"dev-bugfix-{cycle}"
             fix_res = fix_agent.run(
                 DevInput(
@@ -483,6 +502,7 @@ def run_squad_workflow(
                     approach=design.approach,
                     api_contract=design.api_contract,
                     acceptance_criteria=story.acceptance_criteria,
+                    branch_name=branch_info.branch_name,
                 )
             )
             dt_fix = time.perf_counter() - t0_fix
@@ -579,7 +599,21 @@ def run_squad_workflow(
         finalize_report()
         return wf
 
-    # 6. Aprendizado contínuo do RAG (L2 / L4 / L5)
+    # 6. Criação do Pull Request para Revisão Humana (SEM merge automático)
+    pr_url, pr_file = gf.create_pull_request(
+        demand=demand,
+        story=story,
+        design=design,
+        dev_outputs=dev_outputs,
+        qa_report=qa_report,
+        acceptance=acceptance,
+        branch_info=branch_info,
+    )
+    wf.pr_url = pr_url
+    if str(pr_file) not in wf.artifacts:
+        wf.artifacts.append(str(pr_file))
+
+    # 7. Aprendizado contínuo do RAG (L2 / L4 / L5)
     t0 = time.perf_counter()
     curate_demand_knowledge(repo, story, design, dev_outputs, qa_report, acceptance)
     dt = time.perf_counter() - t0

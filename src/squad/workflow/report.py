@@ -428,8 +428,17 @@ def generate_delivery_report(
         f"| **Ciclos QA ↔ Dev** | `{wf.qa_dev_cycles}` | Ciclos de validação e correção de bugs |",
         f"| **Consumo Total de Tokens** | `{total_tokens:,}` | Entrada: `{wf.usage.input_tokens:,}` / Saída: `{wf.usage.output_tokens:,}` |",
         f"| **Tempo de Execução (Nesta Sessão)** | `{total_duration:.1f}s` | Soma do tempo de execução dos agentes acionados |",
-        "",
     ]
+    if wf.branch_name or wf.git_strategy:
+        md.append(
+            f"| **Versionamento Git (`{wf.git_strategy or 'gitflow'}`)** | `{wf.branch_name}` | "
+            f"Base: `{wf.base_branch or 'develop'}` (Sem merge automático) |"
+        )
+    if wf.pr_url:
+        md.append(
+            f"| **Pull Request (Revisão Humana)** | [Abrir Pull Request]({wf.pr_url}) | `{wf.pr_url}` |"
+        )
+    md.append("")
 
     # 2. Resumo das Etapas (O que deu certo vs. O que falhou)
     md += [
@@ -806,10 +815,10 @@ def format_terminal_summary(
         clean = insight.replace("**", "")
         lines.append(f"  • {clean}")
 
-    # 5. Homologação e Relatório Completo
+    # 5. Homologação, Git Flow e Pull Request para Revisão Humana
     if is_ok and story and qa_rep and acc:
         sec_num += 1
-        lines.append(f"\n{sec_num}. HOMOLOGAÇÃO E ENTREGA FINAL")
+        lines.append(f"\n{sec_num}. HOMOLOGAÇÃO, GIT FLOW E PULL REQUEST (REVISÃO HUMANA)")
         lines.append(sub)
         lines.append(
             f"  • Qualidade (QA Tester) : {qa_rep.verdict.upper()} "
@@ -819,6 +828,19 @@ def format_terminal_summary(
             f"  • Product Owner (Aceite): {acc.decision.upper()} "
             f"({sum(1 for c in acc.criteria_evaluation if c.met)}/{len(acc.criteria_evaluation)} critérios de aceite cumpridos)"
         )
+        if wf.branch_name or wf.git_strategy:
+            lines.append(
+                f"  • Estratégia Git / Branch: {wf.git_strategy or 'gitflow'}  |  "
+                f"Base: {wf.base_branch or 'develop'}  <-  Head: {wf.branch_name}"
+            )
+        commits_with_hash = [o for o in dev_outputs if o.commit_hash or o.commit_message]
+        if commits_with_hash:
+            lines.append("  • Commits por Tarefa    :")
+            for o in commits_with_hash:
+                lines.append(f"      - [{o.commit_hash or 'local'}] {o.commit_message or o.summary}")
+        if wf.pr_url:
+            lines.append(f"  • Pull Request (PR URL) : {wf.pr_url}")
+            lines.append("    (O merge NÃO é feito automaticamente; revise e aprove o PR no link acima)")
         if wf.learned_kb_path:
             lines.append(f"  • Memória RAG Atualizada: {wf.learned_kb_path}")
 

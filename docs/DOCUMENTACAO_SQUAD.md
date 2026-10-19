@@ -517,3 +517,27 @@ Quando uma demanda chega sem `--repo`, a função [`route_demand`](file:///home/
    - O arquivo `.squad/KNOWLEDGE_BASE.md` de cada repositório pode ser versionado no Git junto com a API, funcionando como um histórico vivo de decisões arquiteturais (ADRs), contratos e lições aprendidas de qualidade daquele microsserviço.
    - A cada demanda concluída, a squad conhece melhor o serviço e precisa explorar menos arquivos brutos nas demandas seguintes, otimizando o consumo de tokens e o tempo de resposta.
 
+---
+
+## 10. Governança de Versionamento: Git Flow, Trunk-Based e Pull Request (`gitflow.py`)
+
+O módulo [`gitflow.py`](file:///home/flavio/Projetos/Agentes/src/squad/core/gitflow.py) e a skill [`skills/gitflow/SKILL.md`](file:///home/flavio/Projetos/Agentes/skills/gitflow/SKILL.md) (`mode: always` no agente `dev`) integram o ciclo de desenvolvimento da Squad diretamente ao Git do repositório da API alvo:
+
+1. **Detecção Inteligente da Branch `develop` vs. Pergunta ao Humano:**
+   - Se a branch `develop` **já existir** no repositório da API (localmente ou em `origin/develop`), o sistema adota **Git Flow** automaticamente (`base_branch = develop`), **sem perguntar nada ao humano**.
+   - **Somente se a branch `develop` NÃO existir**, a CLI pausa e pergunta ao humano se aquele projeto utiliza:
+     - **`[g] Git Flow`**: cria a branch `develop` a partir de `main`/`master` e ramifica a demanda a partir de `develop`;
+     - **`[t] Trunk-Based`**: **não** cria a branch `develop` em hipótese alguma e ramifica a demanda diretamente de `main`/`master`.
+   - A decisão fica salva em `<repo>/.squad/git_strategy.json` para não precisar perguntar novamente nas tarefas seguintes daquele projeto.
+2. **Nomenclatura Padronizada da Branch da Demanda:**
+   - `feature/<DEMAND_KEY>-<slug>` para histórias e melhorias (`Story`, `Task`);
+   - `bugfix/<DEMAND_KEY>-<slug>` para correções de bugs (`Bug`);
+   - `hotfix/<DEMAND_KEY>-<slug>` para incidentes críticos (`Hotfix` ou `Bug` com prioridade `Highest`/`Critical`), sempre ramificando de `main`/`master`.
+3. **Commits Atômicos por Tarefa (Conventional Commits):**
+   - Após cada tarefa do `DevAgent` (`TASK-1`, `TASK-2`, `BUGFIX-1`...) passar 100% no `mvn -B test`, o `GitFlowManager` faz stage apenas dos arquivos listados em `changes` e realiza um commit atômico:
+     - `feat(<KEY>): [TASK-1] <descrição>`
+     - `fix(<KEY>): [BUGFIX-1] <descrição>`
+   - O arquivo `<repo>/.squad/.gitignore` ignora automaticamente `index.db*` e `demands/*/before/` para não sujar os commits da API.
+4. **Pull Request para Revisão Humana (Sem Merge Automático):**
+   - Após o aceite final do Product Owner (`po-acceptor`), o sistema **nunca faz merge automático** na branch base (`develop` ou `main`).
+   - Em vez disso, gera o manifesto `<repo>/.squad/demands/<KEY>/PULL_REQUEST.md`, envia a branch para `origin` (quando configurada), cria o Pull Request (via `gh pr create` ou URL de comparação do provedor Git) e exibe a **URL do Pull Request** tanto no resumo final do terminal quanto no `RELATORIO_ENTREGA.md` para revisão humana.

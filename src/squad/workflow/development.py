@@ -9,15 +9,19 @@ from pydantic import BaseModel
 from squad.agents.dev.agent import DevAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver
+from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
-from squad.models import DevInput, DevOutput, DevTask, RefinedStory, TechDesign
+from squad.models import Demand, DevInput, DevOutput, DevTask, RefinedStory, TechDesign
 
 
 class DevelopmentResult(BaseModel):
     demand_key: str
     status: str  # "done" ou "<agent>:<status>"
     stopped_at: str | None = None
+    git_strategy: str = ""
+    base_branch: str = ""
+    branch_name: str = ""
     completed_tasks: list[str] = []
     outputs: list[DevOutput] = []
     gaps: list[str] = []
@@ -60,6 +64,8 @@ def run_development(
     run_build: bool = True,
     task_id: str | None = None,
     out_dir: Path | None = None,
+    demand: Demand | None = None,
+    gitflow: GitFlowManager | None = None,
 ) -> DevelopmentResult:
     repo = Path(repo).resolve()
     out = out_dir or repo / ".squad" / "demands" / design.demand_key
@@ -72,9 +78,28 @@ def run_development(
         res.gaps = [f"Tarefa '{task_id}' não encontrada no TechDesign"]
         return res
 
+    gf = gitflow or GitFlowManager(repo)
+    demand_obj = demand
+    if demand_obj is None:
+        demand_file = out / "00_demand.json"
+        if demand_file.is_file():
+            try:
+                demand_obj = Demand.model_validate_json(demand_file.read_text(encoding="utf-8"))
+            except Exception:
+                demand_obj = None
+    if demand_obj is None:
+        fallback_title = story.summary if len(story.summary) >= 3 else f"Demanda {design.demand_key}"
+        fallback_desc = story.business_goal if len(story.business_goal) >= 10 else f"Implementação técnica da demanda {design.demand_key}"
+        demand_obj = Demand(key=design.demand_key, title=fallback_title, description=fallback_desc)
+
+    branch_info = gf.prepare_demand_branch(demand_obj, approver)
+    res.git_strategy = branch_info.strategy
+    res.base_branch = branch_info.base_branch
+    res.branch_name = branch_info.branch_name
+
     for idx, wave in enumerate(topological_waves(tasks), 1):
         for t in wave:
-            agent = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build)
+            agent = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, gitflow=gf)
             agent.config.name = f"dev-{t.id.lower()}"
             covered = [ac_by_id[cid] for cid in t.covers_criteria if cid in ac_by_id] or story.acceptance_criteria
             inp = DevInput(
@@ -84,6 +109,7 @@ def run_development(
                 approach=design.approach,
                 api_contract=design.api_contract,
                 acceptance_criteria=covered,
+                branch_name=branch_info.branch_name,
             )
             r: AgentResult = agent.run(inp)
             res.usage.input_tokens += r.usage.input_tokens
