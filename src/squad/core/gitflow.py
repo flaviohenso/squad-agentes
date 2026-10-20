@@ -249,6 +249,17 @@ class GitFlowManager:
         branch_name, is_hotfix = self.compute_demand_branch_name(demand)
         base_branch = main_branch if is_hotfix else default_base
 
+        if self.get_remote_url("origin"):
+            self._run_git(["fetch", "origin", "--prune"], check=False)
+            for b in {main_branch, base_branch}:
+                if self.remote_branch_exists(b):
+                    if self.current_branch() == b:
+                        self._run_git(["merge", "--ff-only", f"origin/{b}"], check=False)
+                    elif self.branch_exists(b):
+                        is_anc = self._run_git(["merge-base", "--is-ancestor", b, f"origin/{b}"], check=False)
+                        if is_anc.returncode == 0:
+                            self._run_git(["branch", "-f", b, f"origin/{b}"], check=False)
+
         curr = self.current_branch()
         if curr != branch_name:
             if self.branch_exists(branch_name):

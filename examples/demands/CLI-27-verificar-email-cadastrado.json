@@ -1,0 +1,14 @@
+{
+  "key": "CLI-27",
+  "title": "Endpoint para verificar se um e-mail ja esta cadastrado",
+  "description": "Como consumidor da API de clientes (clientes-api), preciso de um endpoint leve GET /api/v1/clientes/email-existe no ClienteController que informe se um e-mail ja esta cadastrado, atraves do ClienteService e do metodo existente ClienteRepository.existsByEmailIgnoreCase. O endpoint exige o query param obrigatorio `email` (String). A resposta HTTP 200 OK deve retornar um JSON simples `{\"existe\": <true|false>}` (via record DTO `EmailExisteResponse(boolean existe)`). A comparacao e case-insensitive.",
+  "issue_type": "Story",
+  "priority": "Medium",
+  "reporter": "Time de Produto",
+  "labels": ["clientes", "api", "validacao"],
+  "acceptance_criteria": [
+    "GET /api/v1/clientes/email-existe?email=<email cadastrado> deve retornar HTTP 200 OK com {\"existe\": true}.",
+    "GET /api/v1/clientes/email-existe?email=<email nao cadastrado> deve retornar HTTP 200 OK com {\"existe\": false}.",
+    "GET /api/v1/clientes/email-existe sem o parametro `email` deve retornar HTTP 400 Bad Request."
+  ]
+}
