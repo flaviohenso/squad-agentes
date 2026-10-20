@@ -13,7 +13,8 @@ from squad.rag.context import build_context
 from squad.rag.curator import kb_path_for
 from squad.workflow.orchestrator import run_squad_workflow
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "clientes-api"
+from conftest import create_sample_java_repo
+
 READY = json.dumps({"ready": True, "gaps": []})
 PRESENT = json.dumps({"understanding": "u", "plan": ["p"], "deliverables": ["d"]})
 
@@ -98,9 +99,7 @@ class FakeLLM(LLMProvider):
 
 @pytest.fixture()
 def repo(tmp_path):
-    dst = tmp_path / "clientes-api"
-    shutil.copytree(EXAMPLE, dst, ignore=shutil.ignore_patterns("target", ".squad"))
-    return dst
+    return create_sample_java_repo(tmp_path / "clientes-api")
 
 
 def _dev_out_json(repo: Path, task_id: str) -> str:

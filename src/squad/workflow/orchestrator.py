@@ -277,13 +277,22 @@ def run_squad_workflow(
                 t_file = out / f"03_{agent_name}.json"
                 if resume and t_file.exists():
                     loaded_dev = DevOutput.model_validate_json(t_file.read_text(encoding="utf-8"))
+                    if gf.ensure_task_committed(
+                        demand_key=design.demand_key,
+                        task_id=t.id,
+                        task_title=t.title,
+                        dev_output=loaded_dev,
+                        branch_name=branch_info.branch_name,
+                    ):
+                        _save(out, f"03_{agent_name}.json", loaded_dev)
                     outputs.append(loaded_dev)
+                    commit_info = f" | commit `{loaded_dev.commit_hash}`" if loaded_dev.commit_hash else ""
                     dev_steps.append(
                         StepExecutionRecord(
                             agent=agent_name,
                             role=f"Engenheiro de Software ({t.id})",
                             status="resumed",
-                            summary=f"Retomado do checkpoint: {t.title} ({len(loaded_dev.changes)} arquivo(s)).",
+                            summary=f"Retomado do checkpoint: {t.title} ({len(loaded_dev.changes)} arquivo(s)){commit_info}.",
                             artifact=str(t_file),
                         )
                     )

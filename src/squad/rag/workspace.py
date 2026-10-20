@@ -164,12 +164,10 @@ def route_demand(
     """Identifica quais projetos do Workspace são afetados pela demanda (determinístico, 0 tokens LLM)."""
     cat = load_workspace(ws_file)
     enabled = [p for p in cat.projects if p.enabled and Path(p.path).exists()]
-    if not enabled:
-        fallback = auto_scan_dir or (PROJECT_ROOT / "examples")
-        if fallback.exists():
-            scan_and_register(fallback, ws_file=ws_file)
-            cat = load_workspace(ws_file)
-            enabled = [p for p in cat.projects if p.enabled and Path(p.path).exists()]
+    if not enabled and auto_scan_dir and auto_scan_dir.exists():
+        scan_and_register(auto_scan_dir, ws_file=ws_file)
+        cat = load_workspace(ws_file)
+        enabled = [p for p in cat.projects if p.enabled and Path(p.path).exists()]
 
     query_text = " ".join([demand.title, demand.description, *demand.labels, *demand.acceptance_criteria]).lower()
     query_terms = set(split_terms(query_text))

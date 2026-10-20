@@ -16,7 +16,7 @@ from squad.rag.workspace import (
     scan_and_register,
 )
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "clientes-api"
+from conftest import create_sample_java_repo
 
 
 def _create_second_api(base: Path) -> Path:
@@ -44,7 +44,7 @@ def test_discover_and_route_between_multiple_projects(tmp_path, monkeypatch):
 
     # Copia clientes-api e cria pedidos-api dentro de um mesmo diretório raiz (simulando monorepo ou pasta de repos)
     root = tmp_path / "repos"
-    shutil.copytree(EXAMPLE, root / "clientes-api", ignore=shutil.ignore_patterns("target", ".squad"))
+    create_sample_java_repo(root / "clientes-api")
     _create_second_api(root)
 
     found = discover_project_dirs(root)
@@ -98,9 +98,11 @@ def test_explicit_add_and_remove_project(tmp_path, monkeypatch):
 def test_cli_workspace_commands(tmp_path, monkeypatch):
     ws_file = tmp_path / "workspace.json"
     monkeypatch.setenv("SQUAD_WORKSPACE_FILE", str(ws_file))
+    scan_root = tmp_path / "scan_root"
+    create_sample_java_repo(scan_root / "clientes-api")
     runner = CliRunner()
 
-    r1 = runner.invoke(app, ["workspace", "scan", str(EXAMPLE.parent)])
+    r1 = runner.invoke(app, ["workspace", "scan", str(scan_root)])
     assert r1.exit_code == 0 and "clientes-api" in r1.output
 
     r2 = runner.invoke(app, ["workspace", "list"])

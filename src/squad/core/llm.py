@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -89,25 +90,13 @@ class AntigravityProvider(LLMProvider):
             cmd += ["--effort", self.effort]
         cmd += [f"-p={full}"]  # o agy exige o prompt colado à flag
         with tempfile.TemporaryDirectory(prefix="squad-agy-") as workdir:
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.timeout + 15,
-                    cwd=workdir,
-                )
-            except subprocess.TimeoutExpired as e:
-                raise LLMError(f"agy excedeu {self.timeout}s") from e
-            except FileNotFoundError as e:
-                raise LLMError(f"Binário '{self.binary}' não encontrado no PATH") from e
+            returncode, stdout_text, stderr_text = self._run_agy_process(cmd, workdir)
         try:
-            data = json.loads(proc.stdout)
+            data = json.loads(stdout_text)
         except json.JSONDecodeError as e:
-            detail = (proc.stderr or proc.stdout).strip()[:500]
-            raise LLMError(f"Saída inválida do agy (código {proc.returncode}): {detail}") from e
-        if proc.returncode != 0 or data.get("status") != "SUCCESS":
+            detail = (stderr_text or stdout_text).strip()[:500]
+            raise LLMError(f"Saída inválida do agy (código {returncode}): {detail}") from e
+        if returncode != 0 or data.get("status") != "SUCCESS":
             raise LLMError(f"agy falhou (status={data.get('status')}): {str(data.get('response') or data)[:500]}")
         usage = data.get("usage", {}) or {}
         return LLMResponse(
@@ -115,6 +104,91 @@ class AntigravityProvider(LLMProvider):
             input_tokens=usage.get("input_tokens", 0) + usage.get("cache_read_tokens", 0),
             output_tokens=usage.get("output_tokens", 0) + usage.get("thinking_tokens", 0),
         )
+
+    def _run_agy_process(self, cmd: list[str], workdir: str) -> tuple[int, str, str]:
+        """Executa o `agy` lendo o JSON do stdout assim que disponível.
+
+        Em respostas grandes, o `agy` emite o JSON completo no stdout mas pode travar
+        no teardown interno (`Stopping conversation stream`). Ler linha a linha evita
+        esperar 300s e perder uma resposta válida já gerada.
+        """
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=workdir,
+            )
+        except FileNotFoundError as e:
+            raise LLMError(f"Binário '{self.binary}' não encontrado no PATH") from e
+
+        stdout_lines: list[str] = []
+        stderr_chunks: list[str] = []
+        json_line: list[str] = []
+        done_event = threading.Event()
+
+        def _read_stdout() -> None:
+            assert proc.stdout is not None
+            try:
+                for line in iter(proc.stdout.readline, ""):
+                    stdout_lines.append(line)
+                    stripped = line.strip()
+                    if stripped.startswith("{") and stripped.endswith("}"):
+                        try:
+                            parsed = json.loads(stripped)
+                            if isinstance(parsed, dict) and "status" in parsed:
+                                json_line.append(stripped)
+                                done_event.set()
+                                return
+                        except json.JSONDecodeError:
+                            pass
+            finally:
+                done_event.set()
+
+        def _read_stderr() -> None:
+            assert proc.stderr is not None
+            try:
+                stderr_chunks.append(proc.stderr.read())
+            except Exception:
+                pass
+
+        t_out = threading.Thread(target=_read_stdout, daemon=True)
+        t_err = threading.Thread(target=_read_stderr, daemon=True)
+        t_out.start()
+        t_err.start()
+
+        finished = done_event.wait(timeout=self.timeout + 15)
+        if not finished and not json_line:
+            self._terminate_process(proc)
+            raise LLMError(f"agy excedeu {self.timeout}s")
+
+        try:
+            returncode = proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            self._terminate_process(proc)
+            returncode = 0 if json_line else (proc.returncode or 0)
+
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+        stdout_text = json_line[0] if json_line else "".join(stdout_lines)
+        stderr_text = "".join(stderr_chunks)
+        return returncode, stdout_text, stderr_text
+
+    @staticmethod
+    def _terminate_process(proc: subprocess.Popen) -> None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=1.0)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except Exception:
+                pass
 
 
 class ClaudeCodeProvider(LLMProvider):

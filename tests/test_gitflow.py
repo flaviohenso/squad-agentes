@@ -173,7 +173,9 @@ def test_atomic_commits_and_pr_url_without_automatic_merge(tmp_path: Path):
 
 def test_dev_agent_loads_gitflow_skill(tmp_path: Path):
     """Garante que o DevAgent carrega a skill `gitflow` (mode: always) no system prompt."""
-    agent = DevAgent(AntigravityProvider(), AutoApprover(), repo=Path("examples/clientes-api"))
+    from conftest import create_sample_java_repo
+    repo = create_sample_java_repo(tmp_path / "clientes-api")
+    agent = DevAgent(AntigravityProvider(), AutoApprover(), repo=repo)
     sys_prompt = agent.system_prompt()
     assert "### gitflow" in sys_prompt
     assert "Conventional Commits" in sys_prompt
@@ -182,7 +184,7 @@ def test_dev_agent_loads_gitflow_skill(tmp_path: Path):
 def test_orchestrator_trunk_based_and_pr_url_in_report(tmp_path: Path):
     """Valida o fluxo completo da Squad em um repositório Git sem branch develop quando o humano escolhe trunk-based."""
     import json
-    import shutil
+    from conftest import create_sample_java_repo
     from squad.core.llm import LLMProvider, LLMResponse
     from squad.core.sandbox import BuildResult, BuildRunner
     from squad.workflow.orchestrator import run_squad_workflow
@@ -199,8 +201,7 @@ def test_orchestrator_trunk_based_and_pr_url_in_report(tmp_path: Path):
         def run(self, repo: Path) -> BuildResult:
             return BuildResult(True, 0, "BUILD SUCCESS")
 
-    dst = tmp_path / "clientes-api"
-    shutil.copytree(Path("examples/clientes-api"), dst, ignore=shutil.ignore_patterns("target", ".squad"))
+    dst = create_sample_java_repo(tmp_path / "clientes-api")
     gf = _init_git_repo(dst, create_develop=False, remote_url="https://github.com/flaviohenso/clientes-api.git")
 
     rel = "src/main/java/com/example/clientes/repository/ClienteRepository.java"

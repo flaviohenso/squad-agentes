@@ -10,13 +10,12 @@ from squad.rag.java_parser import parse_java
 from squad.rag.repomap import build_profile, build_repo_map
 from squad.rag.store import Store, split_terms
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "clientes-api"
+from conftest import create_sample_java_repo
 
 
 @pytest.fixture()
 def repo(tmp_path):
-    dst = tmp_path / "clientes-api"
-    shutil.copytree(EXAMPLE, dst, ignore=shutil.ignore_patterns("target", ".squad"))
+    dst = create_sample_java_repo(tmp_path / "clientes-api")
     index_repo(dst)
     return dst
 

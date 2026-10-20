@@ -23,7 +23,6 @@ Sistema multi-agente de engenharia de software em Python que simula uma **Squad 
 
 - 📘 **[Documentação Oficial e Arquitetura da Squad (`docs/DOCUMENTACAO_SQUAD.md`)](docs/DOCUMENTACAO_SQUAD.md)**
 - 🪟 **[Guia de Implantação e Execução no Windows com Claude Code e Sem Admin (`docs/GUIA_EXECUCAO_WINDOWS.md`)](docs/GUIA_EXECUCAO_WINDOWS.md)**
-- 📊 **[Exemplo Real de Relatório de Entrega (`CLI-25`)](examples/clientes-api/.squad/demands/CLI-25/RELATORIO_ENTREGA.md)**
 
 ---
 
@@ -36,12 +35,12 @@ uv sync
 # 2. Rodar a suíte de testes automatizados
 uv run pytest -q
 
-# 3. Escanear seus repositórios de APIs Java 21 / Spring Boot 4
-uv run squad workspace scan examples
+# 3. Registrar ou escanear seus repositórios de APIs Java 21 / Spring Boot 4 (fora do projeto do agente)
+uv run squad workspace add /caminho/para/clientes-api
 
 # 4. Executar uma demanda ponta a ponta (com Antigravity ou Claude Code)
-uv run squad run-workflow examples/demands/CLI-25-reativar-e-filtrar-ativo.json --provider auto
+uv run squad run-workflow examples/demands/CLI-26-contagem-clientes.json --provider auto
 
 # 5. Visualizar o relatório detalhado da entrega
-uv run squad report CLI-25
+uv run squad report CLI-26
 ```

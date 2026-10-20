@@ -65,24 +65,12 @@ def format_conventional_commit(demand_key: str, task_id: str, summary: str, raw_
 
 
 def ensure_squad_gitignore(repo: Path) -> Path:
-    """Cria/atualiza `<repo>/.squad/.gitignore` para não versionar artefatos temporários de runtime."""
+    """Cria/atualiza `<repo>/.squad/.gitignore` para ignorar artefatos operacionais da Squad no Git da API."""
     squad_dir = repo / ".squad"
     squad_dir.mkdir(parents=True, exist_ok=True)
     gi = squad_dir / ".gitignore"
-    required_lines = [
-        "index.db",
-        "index.db-shm",
-        "index.db-wal",
-        "demands/*/before/",
-        "git/",
-    ]
-    existing = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
-    updated = list(existing)
-    for ln in required_lines:
-        if ln not in updated:
-            updated.append(ln)
-    if updated != existing or not gi.exists():
-        gi.write_text("\n".join(updated) + "\n", encoding="utf-8")
+    if not gi.exists() or gi.read_text(encoding="utf-8").strip() != "*":
+        gi.write_text("*\n", encoding="utf-8")
     return gi
 
 
@@ -93,43 +81,20 @@ class GitFlowManager:
         self.repo = Path(repo).resolve()
         self.init_if_missing = init_if_missing
 
-    @property
-    def _nested_git_dir(self) -> Path:
-        return self.repo / ".squad" / "git"
-
-    def _uses_nested_git_dir(self) -> bool:
-        return not (self.repo / ".git").exists() and (self._nested_git_dir / "HEAD").exists()
-
     def is_git_repo(self) -> bool:
-        """Retorna True se o repositório possuir `.git` próprio ou `.squad/git` isolado."""
-        return (self.repo / ".git").exists() or self._uses_nested_git_dir()
-
-    def _is_inside_parent_git_worktree(self) -> bool:
-        if (self.repo / ".git").exists():
-            return False
-        res = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
-            cwd=str(self.repo),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        return res.returncode == 0 and res.stdout.strip() == "true"
+        """Retorna True se o repositório da API possuir `.git` próprio."""
+        return (self.repo / ".git").exists()
 
     def _run_git(
         self,
         args: list[str],
         check: bool = True,
-        force_nested: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         import os
 
         env = os.environ.copy()
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GCM_INTERACTIVE"] = "never"
-        if force_nested or self._uses_nested_git_dir():
-            env["GIT_DIR"] = str(self._nested_git_dir)
-            env["GIT_WORK_TREE"] = str(self.repo)
         return subprocess.run(
             ["git", *args],
             cwd=str(self.repo),
@@ -143,36 +108,23 @@ class GitFlowManager:
         )
 
     def ensure_repo(self) -> bool:
-        """Garante que o repositório possui controle Git próprio (em `.git` ou `.squad/git` se aninhado)."""
+        """Garante que o repositório da API possui controle Git próprio (`.git`) e commit inicial."""
         ensure_squad_gitignore(self.repo)
         if self.is_git_repo():
             self._ensure_git_identity()
+            head_check = self._run_git(["rev-parse", "--verify", "HEAD"], check=False)
+            if head_check.returncode != 0:
+                self._run_git(["add", "-A"], check=False)
+                self._run_git(["commit", "--allow-empty", "-m", "chore: initial commit"], check=False)
             return True
         if not self.init_if_missing:
             return False
 
-        use_nested = self._is_inside_parent_git_worktree()
-        parent_origin = ""
-        if use_nested:
-            parent_res = subprocess.run(
-                ["git", "remote", "get-url", "origin"],
-                cwd=str(self.repo),
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            if parent_res.returncode == 0:
-                parent_origin = parent_res.stdout.strip()
-            self._nested_git_dir.mkdir(parents=True, exist_ok=True)
-
-        self._run_git(["init", "-b", "main"], check=False, force_nested=use_nested)
+        self._run_git(["init", "-b", "main"], check=False)
         if not self.is_git_repo():
-            self._run_git(["init"], check=True, force_nested=use_nested)
+            self._run_git(["init"], check=True)
         self._ensure_git_identity()
-        if parent_origin and not self.get_remote_url("origin"):
-            self._run_git(["remote", "add", "origin", parent_origin], check=False)
 
-        # Cria commit inicial caso o repositório recém-inicializado não tenha HEAD
         head_check = self._run_git(["rev-parse", "--verify", "HEAD"], check=False)
         if head_check.returncode != 0:
             self._run_git(["add", "-A"], check=False)
@@ -264,6 +216,8 @@ class GitFlowManager:
         if chosen_strategy == "gitflow":
             if not self.branch_exists("develop"):
                 self._run_git(["branch", "develop", main_branch], check=False)
+            if self.get_remote_url("origin") and not self.remote_branch_exists("develop"):
+                self._run_git(["push", "-u", "origin", "develop"], check=False)
             return "gitflow", main_branch, "develop"
 
         # Trunk-Based: NÃO cria `develop`, usa `main_branch` diretamente
@@ -312,6 +266,7 @@ class GitFlowManager:
         task_title: str,
         changes: list[FileChange],
         raw_commit_message: str = "",
+        branch_name: str = "",
     ) -> tuple[str, str]:
         """Faz stage apenas dos arquivos alterados pela tarefa e cria um commit atômico.
 
@@ -322,6 +277,12 @@ class GitFlowManager:
             return commit_msg, ""
 
         self._ensure_git_identity()
+        if branch_name and self.current_branch() != branch_name:
+            if self.branch_exists(branch_name):
+                self._run_git(["checkout", branch_name], check=False)
+            else:
+                self._run_git(["checkout", "-b", branch_name], check=False)
+
         for ch in changes:
             rel = ch.path.lstrip("./")
             if ch.action == "delete":
@@ -337,6 +298,55 @@ class GitFlowManager:
         rev = self._run_git(["rev-parse", "--short", "HEAD"], check=False)
         commit_hash = rev.stdout.strip() if rev.returncode == 0 else ""
         return commit_msg, commit_hash
+
+    def is_commit_in_current_branch(self, commit_hash: str) -> bool:
+        """Verifica se `commit_hash` existe e é ancestral do HEAD atual."""
+        if not commit_hash or not self.is_git_repo():
+            return False
+        res = self._run_git(["merge-base", "--is-ancestor", commit_hash, "HEAD"], check=False)
+        return res.returncode == 0
+
+    def ensure_task_committed(
+        self,
+        demand_key: str,
+        task_id: str,
+        task_title: str,
+        dev_output: DevOutput,
+        branch_name: str = "",
+    ) -> bool:
+        """Garante que uma tarefa retomada do checkpoint está aplicada e commitada na branch da demanda."""
+        if not self.is_git_repo():
+            return False
+        from squad.core.sandbox import apply_changes
+
+        if branch_name and self.current_branch() != branch_name:
+            if self.branch_exists(branch_name):
+                self._run_git(["checkout", branch_name], check=False)
+
+        in_history = self.is_commit_in_current_branch(dev_output.commit_hash)
+        rel_paths = [ch.path.lstrip("./") for ch in dev_output.changes]
+        dirty = False
+        if rel_paths:
+            status_res = self._run_git(["status", "--porcelain", "--", *rel_paths], check=False)
+            dirty = bool(status_res.stdout.strip())
+
+        if in_history and not dirty:
+            return False
+
+        apply_changes(self.repo, dev_output.changes)
+        commit_msg, commit_hash = self.commit_task_changes(
+            demand_key=demand_key,
+            task_id=task_id,
+            task_title=task_title,
+            changes=dev_output.changes,
+            raw_commit_message=dev_output.commit_message,
+            branch_name=branch_name,
+        )
+        dev_output.commit_message = commit_msg
+        dev_output.commit_hash = commit_hash
+        if branch_name:
+            dev_output.branch_name = branch_name
+        return True
 
     def get_remote_url(self, remote: str = "origin") -> str:
         if not self.is_git_repo():
@@ -442,6 +452,8 @@ class GitFlowManager:
         pr_url = self.build_compare_pr_url(remote_url, base_branch, head_branch, repo_name=self.repo.name)
 
         if self.is_git_repo() and remote_url:
+            if self.branch_exists(base_branch) and not self.remote_branch_exists(base_branch):
+                self._run_git(["push", "-u", "origin", base_branch], check=False)
             push_res = self._run_git(["push", "-u", "origin", head_branch], check=False)
             if push_res.returncode == 0 and shutil.which("gh"):
                 gh_res = subprocess.run(

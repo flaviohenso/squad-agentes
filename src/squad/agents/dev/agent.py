@@ -28,7 +28,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         repo: str | Path,
         builder: BuildRunner | None = None,
         run_build: bool = True,
-        context_chars: int = 16000,
+        context_chars: int = 40000,
         gitflow: GitFlowManager | None = None,
         **kw,
     ):
@@ -47,17 +47,24 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
             "### Perfil do projeto\n" + build_profile(self.repo).strip(),
             "### Mapa do repositório\n" + build_repo_map(self.repo, max_chars=3000),
         ]
+        hint_set = {h.lstrip("./") for h in inp.task.files_hint if h.lstrip("./")}
         files = self._resolve_relevant_files(inp)
         file_blocks: list[str] = []
+        base_len = sum(len(p) for p in parts) + 60
+        used_len = base_len
         for rel in files:
             full_path = self.repo / rel
             if full_path.is_file():
                 content = full_path.read_text(encoding="utf-8", errors="replace")
-                file_blocks.append(f"// FILE: {rel}\n{content}")
+                block = f"// FILE: {rel}\n{content}"
+                if rel in hint_set or used_len + len(block) <= self.context_chars:
+                    file_blocks.append(block)
+                    used_len += len(block) + 2
         if file_blocks:
             parts.append("### Conteúdo completo dos arquivos relevantes\n" + "\n\n".join(file_blocks))
         text = "\n\n".join(parts)
-        return text if len(text) <= self.context_chars else text[: self.context_chars] + "\n... (truncado)"
+        effective_limit = max(self.context_chars, used_len) if hint_set else self.context_chars
+        return text if len(text) <= effective_limit else text[:effective_limit] + "\n... (truncado)"
 
     def _resolve_relevant_files(self, inp: DevInput) -> list[str]:
         seen: list[str] = []
@@ -136,6 +143,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                     task_title=inp_model.task.title,
                     changes=out.changes,
                     raw_commit_message=out.commit_message,
+                    branch_name=inp_model.branch_name,
                 )
                 out.commit_message = commit_msg
                 out.commit_hash = commit_hash

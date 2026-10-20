@@ -17,7 +17,8 @@ from squad.core.llm import LLMProvider, LLMResponse
 from squad.models import Demand, RefinedStory, TechLeadInput
 from squad.workflow.refinement import run_refinement
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "clientes-api"
+from conftest import create_sample_java_repo
+
 READY = json.dumps({"ready": True, "gaps": []})
 PRESENT = json.dumps({"understanding": "u", "plan": ["p"], "deliverables": ["d"]})
 STORY = {
@@ -46,9 +47,7 @@ class FakeLLM(LLMProvider):
 
 @pytest.fixture()
 def repo(tmp_path):
-    dst = tmp_path / "clientes-api"
-    shutil.copytree(EXAMPLE, dst, ignore=shutil.ignore_patterns("target", ".squad"))
-    return dst
+    return create_sample_java_repo(tmp_path / "clientes-api")
 
 
 # ---------- skills ----------

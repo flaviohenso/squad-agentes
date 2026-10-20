@@ -8,8 +8,26 @@ from squad.workflow.orchestrator import SquadWorkflowResult
 from squad.workflow.report import StepExecutionRecord, format_terminal_summary, generate_delivery_report
 
 
-def test_report_generation_on_completed_demand():
-    repo = Path("examples/clientes-api").resolve()
+def test_report_generation_on_completed_demand(tmp_path):
+    import json
+    from conftest import create_sample_java_repo
+
+    repo = create_sample_java_repo(tmp_path / "clientes-api")
+    d_dir = repo / ".squad/demands/CLI-25"
+    (d_dir / "before/src/main/java/com/example/clientes/domain").mkdir(parents=True)
+    rel_file = "src/main/java/com/example/clientes/domain/Cliente.java"
+    before_code = (repo / rel_file).read_text(encoding="utf-8")
+    (d_dir / "before" / rel_file).write_text(before_code, encoding="utf-8")
+    after_code = before_code.replace("}", "    public void reativar() { this.ativo = true; }\n}\n")
+    (repo / rel_file).write_text(after_code, encoding="utf-8")
+
+    (d_dir / "00_demand.json").write_text(json.dumps({"key": "CLI-25", "title": "Reativar cliente", "description": "Endpoint PATCH para reativar cliente."}), encoding="utf-8")
+    (d_dir / "01_refined_story.json").write_text(json.dumps({"demand_key": "CLI-25", "summary": "Reativar", "business_goal": "Recuperar inativos", "user_stories": [{"persona": "Op", "want": "reativar", "benefit": "uso"}], "acceptance_criteria": [{"id": "AC-1", "given": "g", "when": "w", "then": "t"}]}), encoding="utf-8")
+    (d_dir / "02_tech_design.json").write_text(json.dumps({"demand_key": "CLI-25", "summary": "Design", "approach": "Transactional", "api_contract": [{"method": "PATCH", "path": "/api/v1/clientes/{id}/reativar", "summary": "Reativa", "request": "", "response": "200", "status_codes": ["200 OK"]}], "components": [{"name": "Cliente", "layer": "entity", "change": "modify", "description": "reativar"}], "tasks": [{"id": "TASK-1", "title": "Add reativar", "description": "d", "covers_criteria": ["AC-1"]}], "qa_handoff": {"scope": "patch"}}), encoding="utf-8")
+    (d_dir / "03_dev-task-1.json").write_text(json.dumps({"task_id": "TASK-1", "summary": "Adicionado reativar", "changes": [{"path": rel_file, "action": "modify", "content": after_code}], "commit_message": "feat(CLI-25): [TASK-1] adicionar reativar", "commit_hash": "a1b2c3d"}), encoding="utf-8")
+    (d_dir / "04_test_plan.json").write_text(json.dumps({"demand_key": "CLI-25", "exploration_summary": "ok", "scenarios": [{"id": "SC-1", "title": "Reativar", "category": "positive", "covers_criteria": ["AC-1"], "given": "g", "when": "w", "then": "t"}]}), encoding="utf-8")
+    (d_dir / "05_qa_report.json").write_text(json.dumps({"demand_key": "CLI-25", "verdict": "approved", "summary": "ok", "scenario_results": [{"scenario_id": "SC-1", "status": "passed", "evidence": "ok"}]}), encoding="utf-8")
+    (d_dir / "06_po_acceptance.json").write_text(json.dumps({"demand_key": "CLI-25", "decision": "accepted", "summary": "ok", "criteria_evaluation": [{"criterion_id": "AC-1", "met": True, "evidence": "SC-1"}], "release_notes": "Novo endpoint"}), encoding="utf-8")
     wf = SquadWorkflowResult(
         demand_key="CLI-25",
         status="done",

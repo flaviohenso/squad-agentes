@@ -26,7 +26,7 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
         repo: str | Path,
         builder: BuildRunner | None = None,
         run_build: bool = True,
-        context_chars: int = 18000,
+        context_chars: int = 36000,
         **kw,
     ):
         super().__init__(llm, approver, **kw)
@@ -35,22 +35,48 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
         self.run_build = run_build
         self.context_chars = context_chars
 
+    @staticmethod
+    def _compact_input(data: BaseModel) -> BaseModel:
+        """Remove o código-fonte bruto duplicado de `dev_outputs.changes[].content`,
+        pois `gather_context` já injeta os arquivos consolidados do repositório."""
+        if not isinstance(data, QATestInput):
+            return data
+        compact_devs = [
+            d.model_copy(
+                update={
+                    "changes": [c.model_copy(update={"content": ""}) for c in d.changes]
+                }
+            )
+            for d in data.dev_outputs
+        ]
+        return data.model_copy(update={"dev_outputs": compact_devs})
+
     def check_readiness(self, data: BaseModel, usage: Usage) -> list[str]:
         if self.run_build:
             pre = self.builder.run(self.repo)
             if not pre.ok:
                 return [f"Build/testes dos Devs falharam antes do início do QA:\n{pre.output}"]
-        return super().check_readiness(data, usage)
+        return super().check_readiness(self._compact_input(data), usage)
+
+    def present(self, data: BaseModel, usage: Usage):
+        return super().present(self._compact_input(data), usage)
+
+    def build_task_prompt(self, data: QATestInput, feedback: str = "") -> str:
+        return super().build_task_prompt(self._compact_input(data), feedback)  # type: ignore[arg-type]
 
     def gather_context(self, data: BaseModel) -> str:
         parts = ["### Perfil do projeto\n" + build_profile(self.repo).strip()]
         if self.run_build:
             b = self.builder.run(self.repo)
             parts.append(f"### Resultado atual da suíte Maven (`mvn test`)\nStatus: {'PASSOU' if b.ok else 'FALHOU'}\n{b.output}")
-        files = []
-        for rel, path, kind in iter_files(self.repo):
-            if kind == "java":
-                files.append(f"// FILE: {rel}\n{path.read_text(encoding='utf-8', errors='replace')}")
+        touched: set[str] = set()
+        if isinstance(data, QATestInput):
+            for d in data.dev_outputs:
+                for c in d.changes:
+                    touched.add(c.path.lstrip("./"))
+        java_files = [(rel, path) for rel, path, kind in iter_files(self.repo) if kind == "java"]
+        java_files.sort(key=lambda item: (0 if item[0] in touched else 1, item[0]))
+        files = [f"// FILE: {rel}\n{path.read_text(encoding='utf-8', errors='replace')}" for rel, path in java_files]
         if files:
             parts.append("### Código-fonte e testes atuais do repositório\n" + "\n\n".join(files))
         text = "\n\n".join(parts)
@@ -87,6 +113,18 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
             apply_changes(self.repo, out.additional_test_changes)
             build = self.builder.run(self.repo)
             if build.ok:
+                from squad.core.gitflow import GitFlowManager
+
+                gf = GitFlowManager(self.repo, init_if_missing=False)
+                if gf.is_git_repo():
+                    demand_key = getattr(data, "demand_key", "QA")
+                    gf.commit_task_changes(
+                        demand_key=demand_key,
+                        task_id="QA",
+                        task_title="adicionar testes complementares de QA",
+                        changes=out.additional_test_changes,
+                        raw_commit_message=f"test({demand_key}): [QA] adicionar testes complementares de cobertura",
+                    )
                 index_repo(self.repo)
                 return out, []
 

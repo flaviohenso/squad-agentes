@@ -48,3 +48,17 @@ def test_prompt_too_large():
 def test_missing_binary():
     with pytest.raises(LLMError, match="não encontrado"):
         AntigravityProvider(binary="agy-inexistente").complete("x")
+
+
+def test_hang_after_json_output_still_succeeds_quickly(tmp_path):
+    script = tmp_path / "agy-hang"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' '{json.dumps(OK)}'\n"
+        "sleep 60\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    p = AntigravityProvider(binary=str(script), timeout=10)
+    r = p.complete("olá")
+    assert r.text == '{"ok": true}' and r.input_tokens == 150 and r.output_tokens == 10
+

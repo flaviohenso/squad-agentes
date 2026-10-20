@@ -201,13 +201,13 @@ def analyze_performance_insights(
             "**Escopo Transacional Enxuto em Mutações:** Operações de escrita (como criação, atualização e reativação) "
             "executam dentro de `@Transactional` dedicado com *flush* automático por *dirty checking* da entidade JPA em **1 round-trip** de `SELECT` + `UPDATE`."
         )
-    if "IgnoreCase" in all_after or "findByAtivo" in all_after:
+    if "IgnoreCase" in all_after or "findBy" in all_after or "countBy" in all_after:
         insights.append(
             "**Derived Queries Parametrizadas e Índices:** Os métodos derivados do `Spring Data JPA` utilizam *Prepared Statements* "
             "com *bind parameters* (reuso de plano de execução no banco e proteção total contra SQL Injection). "
-            "Para alto volume em produção, recomenda-se índice composto em `(ativo, email)` e `(ativo, nome)`."
+            "Para alto volume em produção, recomenda-se índices nas colunas utilizadas como filtro nas consultas."
         )
-    if "ProblemDetail" in all_after or "ClienteNaoEncontradoException" in all_after:
+    if "ProblemDetail" in all_after or "@RestControllerAdvice" in all_after or "@ExceptionHandler" in all_after:
         insights.append(
             "**Respostas de Erro Leves (RFC 9457 `ProblemDetail`):** Falhas de negócio (HTTP 404/400/409) interrompem o fluxo "
             "imediatamente e retornam payload padronizado RFC 9457 sem serializar stack traces."
