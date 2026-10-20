@@ -201,6 +201,52 @@ def run_dev(
     raise typer.Exit(0 if res.status == "done" else 1)
 
 
+# ---------------- Resposta humana às perguntas em aberto do PO ----------------
+@app.command("answer")
+def answer_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda bloqueada (ex.: CLI-27)"),
+    answer: str | None = typer.Argument(None, help="Resposta de negócio (omita para apenas listar as perguntas em aberto)"),
+    question: int | None = typer.Option(None, "--question", "-q", help="Número (1..N) da pergunta a responder; se omitido, a resposta vale para todas"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+) -> None:
+    """Responde `open_questions` do PO no checkpoint, sem refazer o PO. Depois, rode `run-workflow` novamente para retomar do Tech Lead."""
+    from squad.models import RefinedStory
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    story_file = target_repo / ".squad" / "demands" / demand_key / "01_refined_story.json"
+    if not story_file.is_file():
+        raise typer.BadParameter(f"Checkpoint do PO não encontrado em {story_file}.")
+    story = RefinedStory.model_validate_json(story_file.read_text(encoding="utf-8"))
+
+    if not story.open_questions:
+        typer.echo(f"Demanda {demand_key} não possui perguntas em aberto.")
+        raise typer.Exit(0)
+    if answer is None:
+        typer.secho(f"Perguntas em aberto de {demand_key}:", bold=True)
+        for i, q in enumerate(story.open_questions, 1):
+            typer.echo(f"  {i}. {q}")
+        typer.echo(f'\nResponda com: squad answer {demand_key} "sua resposta" [-q N]')
+        raise typer.Exit(0)
+
+    if question is not None:
+        if not 1 <= question <= len(story.open_questions):
+            raise typer.BadParameter(f"--question deve estar entre 1 e {len(story.open_questions)}.")
+        idx = [question - 1]
+    else:
+        idx = list(range(len(story.open_questions)))
+
+    for i in idx:
+        story.business_rules.append(f"Decisão de Produto — {story.open_questions[i]} → {answer.strip()}")
+    story.open_questions = [q for i, q in enumerate(story.open_questions) if i not in idx]
+    story_file.write_text(story.model_dump_json(indent=2), encoding="utf-8")
+
+    for stale in story_file.parent.glob("*_blocked.json"):
+        stale.unlink()
+    typer.echo(f"{len(idx)} pergunta(s) respondida(s); restam {len(story.open_questions)} em aberto.")
+    if not story.open_questions:
+        typer.echo("Retome com: squad run-workflow <arquivo-da-demanda>.json")
+
+
 # ---------------- QA e Aceite Final do PO (Fase 4) ----------------
 @app.command("run-qa")
 def run_qa(
