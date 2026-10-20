@@ -178,9 +178,14 @@ class GitFlowManager:
         """
         main_branch = self.detect_main_branch()
         strategy_file = self.repo / ".squad" / "git_strategy.json"
+        has_origin = bool(self.get_remote_url("origin"))
+        if has_origin and self.branch_exists(main_branch) and not self.remote_branch_exists(main_branch):
+            self._run_git(["push", "-u", "origin", main_branch], check=False)
 
         # 1. Verifica se `develop` já existe localmente ou no remoto
         if self.branch_exists("develop"):
+            if has_origin and not self.remote_branch_exists("develop"):
+                self._run_git(["push", "-u", "origin", "develop"], check=False)
             return "gitflow", main_branch, "develop"
         if self.remote_branch_exists("develop"):
             self._run_git(["branch", "develop", "origin/develop"], check=False)
@@ -452,6 +457,9 @@ class GitFlowManager:
         pr_url = self.build_compare_pr_url(remote_url, base_branch, head_branch, repo_name=self.repo.name)
 
         if self.is_git_repo() and remote_url:
+            main_branch = branch_info.main_branch or self.detect_main_branch()
+            if self.branch_exists(main_branch) and not self.remote_branch_exists(main_branch):
+                self._run_git(["push", "-u", "origin", main_branch], check=False)
             if self.branch_exists(base_branch) and not self.remote_branch_exists(base_branch):
                 self._run_git(["push", "-u", "origin", base_branch], check=False)
             push_res = self._run_git(["push", "-u", "origin", head_branch], check=False)
