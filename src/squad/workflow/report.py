@@ -62,6 +62,7 @@ STATUS_ICON = {
     "resumed": "⏭ RETOMADO (CHECKPOINT)",
     "failed": "✖ FALHOU",
     "blocked": "⚠ BLOQUEADO (READINESS)",
+    "impeded": "🚧 IMPEDIDO",
     "rejected": "🚫 REJEITADO PELO APROVADOR",
     "pending": "⏳ NÃO EXECUTADO",
 }
@@ -366,10 +367,10 @@ def generate_delivery_report(
 
     dev_outputs: list[DevOutput] = []
     for p in sorted(out.glob("03_dev-*.json")):
-        if any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "summary.json")):
+        if any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "_impeded.json", "summary.json")):
             continue
         loaded = _load_optional_json(p, DevOutput)
-        if loaded:
+        if loaded and loaded.execution_status == "completed":
             dev_outputs.append(loaded)
 
     steps = build_steps_from_artifacts(repo, wf.demand_key, wf)
@@ -480,6 +481,8 @@ def generate_delivery_report(
         nid = f"S{idx}"
         if s.status in ("done", "resumed"):
             md.append(f"    style {nid} fill:#d4edda,stroke:#28a745,color:#155724")
+        elif s.status == "impeded":
+            md.append(f"    style {nid} fill:#fff3cd,stroke:#ffc107,color:#856404")
         elif s.status in ("failed", "blocked", "rejected"):
             md.append(f"    style {nid} fill:#f8d7da,stroke:#dc3545,color:#721c24")
         else:
@@ -718,10 +721,10 @@ def format_terminal_summary(
 
     dev_outputs: list[DevOutput] = []
     for p in sorted(out.glob("03_dev-*.json")):
-        if any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "summary.json")):
+        if any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "_impeded.json", "summary.json")):
             continue
         loaded = _load_optional_json(p, DevOutput)
-        if loaded:
+        if loaded and loaded.execution_status == "completed":
             dev_outputs.append(loaded)
 
     steps = build_steps_from_artifacts(repo, wf.demand_key, wf)
@@ -744,7 +747,7 @@ def format_terminal_summary(
 
     # 1. Etapas realizadas com sucesso vs com erro
     done_steps = [s for s in steps if s.status in ("done", "resumed")]
-    err_steps = [s for s in steps if s.status in ("failed", "blocked", "rejected")]
+    err_steps = [s for s in steps if s.status in ("failed", "blocked", "rejected", "impeded")]
     pend_steps = [s for s in steps if s.status == "pending"]
 
     lines.append(
@@ -774,9 +777,15 @@ def format_terminal_summary(
         lines.append(
             f"  • Etapas preservadas (Checkpoint): {len(done_steps)} etapa(s) já salva(s) em {out}"
         )
-        lines.append(
-            f"  • Para retomar exatamente de `{wf.stopped_at}`, execute novamente o comando `squad run-workflow`."
-        )
+        if wf.status == "po:waiting_human_impediment":
+            lines.append(
+                f"  • Aguardando solução humana: consulte `{out / 'impediments'}` e responda com "
+                f"`squad resolve {wf.demand_key} \"<decisão>\"` antes de executar `squad run-workflow`."
+            )
+        else:
+            lines.append(
+                f"  • Para retomar exatamente de `{wf.stopped_at}`, execute novamente o comando `squad run-workflow`."
+            )
 
     # 3. Alterações de código (Antes vs Depois)
     sec_num = 2 if is_ok else 3

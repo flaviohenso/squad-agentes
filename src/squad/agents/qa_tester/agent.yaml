@@ -1,7 +1,7 @@
 name: qa-tester
 role: QA Engineer (Execução de Testes e Qualidade)
 description: Recebe a implementação disponibilizada pelos desenvolvedores e o plano de cenários do QA Explorer, audita e executa os testes da API, adiciona testes de QA se necessário e emite o relatório de aprovação ou rejeição.
-require_approval: true
+require_approval: false
 max_retries: 2
 skills:
   - name: bug-report

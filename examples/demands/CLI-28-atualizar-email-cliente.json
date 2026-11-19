@@ -1,0 +1,20 @@
+{
+  "key": "CLI-28",
+  "title": "Endpoint para atualização parcial apenas do e-mail do cliente",
+  "description": "Como consumidor da API de clientes (clientes-api) — como o portal de autoatendimento e fluxos de atualização cadastral —, preciso de um endpoint dedicado PATCH /api/v1/clientes/{id}/email no ClienteController para atualizar exclusivamente o e-mail de um cliente sem exigir o reenvio do nome como ocorre hoje no PUT /api/v1/clientes/{id}, evitando sobrescritas acidentais de outros dados.\n\nRegras de negócio e escopo:\n- Recebe JSON {\"email\": \"<novo-email>\"} via novo record DTO (ex.: AtualizarEmailRequest) com validações Bean Validation (@NotBlank, @Email, @Size(max = 160)).\n- O valor de `email` deve passar por trim() antes da verificação de duplicidade e persistência.\n- Se o cliente {id} não existir, retornar HTTP 404 Not Found em ProblemDetail (via ClienteNaoEncontradoException).\n- Se o novo e-mail já estiver cadastrado para outro cliente (comparação case-insensitive via ClienteRepository.existsByEmailIgnoreCase), retornar HTTP 409 Conflict em ProblemDetail (via EmailJaCadastradoException).\n- Se o novo e-mail for igual ao e-mail atual do próprio cliente (comparação case-insensitive), a operação deve ser idempotente e retornar HTTP 200 OK sem lançar conflito.\n- Regra para cliente inativo: a alteração de e-mail é permitida independentemente de `ativo` (preservando `nome`, `ativo` e `criadoEm`, sem reativar automaticamente), seguindo o mesmo comportamento do PUT.\n- Em caso de sucesso, retorna HTTP 200 OK com `ClienteResponse` atualizado.\n\nFora de escopo e requisitos não funcionais:\n- Não enviar e-mail de confirmação/verificação, não alterar schema de banco/Flyway e manter o padrão aberto atual da API (sem autenticação adicional ou rate limit nesta demanda).",
+  "issue_type": "Story",
+  "priority": "Medium",
+  "reporter": "Time de Produto",
+  "labels": [
+    "clientes",
+    "api",
+    "clientes-api"
+  ],
+  "acceptance_criteria": [
+    "PATCH /api/v1/clientes/{id}/email com e-mail válido e disponível deve retornar HTTP 200 OK com ClienteResponse contendo o novo e-mail e preservando nome, ativo e criadoEm.",
+    "PATCH /api/v1/clientes/{id}/email informando o mesmo e-mail atual do próprio cliente (inclusive em caixa diferente) deve retornar HTTP 200 OK sem erro 409.",
+    "PATCH /api/v1/clientes/{id}/email com e-mail já pertencente a outro cliente (case-insensitive) deve retornar HTTP 409 Conflict no formato ProblemDetail.",
+    "PATCH /api/v1/clientes/{id}/email para um id inexistente deve retornar HTTP 404 Not Found no formato ProblemDetail.",
+    "PATCH /api/v1/clientes/{id}/email com payload inválido (e-mail ausente, em branco, formato inválido ou > 160 caracteres) deve retornar HTTP 400 Bad Request."
+  ]
+}

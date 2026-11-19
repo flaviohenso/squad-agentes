@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-import shutil
+import threading
 from pathlib import Path
 
 import pytest
 
-from squad.core.approval import AutoApprover
+from squad.core.approval import ApprovalResult, AutoApprover, Decision, Presentation
 from squad.core.llm import LLMProvider, LLMResponse
 from squad.models import Demand
 from squad.rag.context import build_context
@@ -89,12 +89,49 @@ PO_ACCEPTED_JSON = json.dumps({
 
 
 class FakeLLM(LLMProvider):
-    def __init__(self, *responses: str):
-        self.responses, self.calls = list(responses), []
+    def __init__(self, repo: Path | None = None, qa_responses: list[str] | None = None):
+        self.repo = repo
+        self.qa_responses = list(qa_responses or [QA_APPROVED_JSON])
+        self.calls: list[str] = []
+        self._lock = threading.Lock()
 
     def complete(self, prompt, *, system=None, model=None):
-        self.calls.append(prompt)
-        return LLMResponse(text=self.responses.pop(0), input_tokens=50, output_tokens=10)
+        sys_txt = system or ""
+        with self._lock:
+            self.calls.append(prompt)
+            if "verificador de readiness" in sys_txt:
+                txt = READY
+            elif "Apresente-se ao time:" in prompt:
+                txt = PRESENT
+            elif "agente 'po-refiner'" in sys_txt:
+                txt = STORY_JSON
+            elif "agente 'tech-lead'" in sys_txt:
+                txt = DESIGN_JSON
+            elif "agente 'qa-explorer'" in sys_txt:
+                txt = PLAN_JSON
+            elif "agente 'dev-bugfix-1'" in sys_txt:
+                assert self.repo is not None
+                txt = _dev_out_json(self.repo, "BUGFIX-1")
+            elif "agente 'dev-" in sys_txt:
+                assert self.repo is not None
+                txt = _dev_out_json(self.repo, "T1")
+            elif "agente 'qa-tester'" in sys_txt:
+                txt = self.qa_responses.pop(0)
+            elif "agente 'po-acceptor'" in sys_txt:
+                txt = PO_ACCEPTED_JSON
+            else:
+                raise AssertionError(f"Chamada inesperada de LLM: system={sys_txt[:120]}")
+        return LLMResponse(text=txt, input_tokens=50, output_tokens=10)
+
+
+class RecordingApprover(AutoApprover):
+    def __init__(self):
+        super().__init__()
+        self.requested_agents: list[str] = []
+
+    def request(self, presentation: Presentation) -> ApprovalResult:
+        self.requested_agents.append(presentation.agent)
+        return super().request(presentation)
 
 
 @pytest.fixture()
@@ -114,17 +151,12 @@ def _dev_out_json(repo: Path, task_id: str) -> str:
 
 
 def test_orchestrator_end_to_end_and_curates_knowledge(repo):
-    llm = FakeLLM(
-        READY, PRESENT, STORY_JSON,          # PO Refiner
-        READY, PRESENT, DESIGN_JSON,         # Tech Lead
-        READY, PRESENT, PLAN_JSON,           # QA Explorer
-        READY, PRESENT, _dev_out_json(repo, "T1"),  # Dev T1
-        READY, PRESENT, QA_APPROVED_JSON,    # QA Tester
-        READY, PRESENT, PO_ACCEPTED_JSON,    # PO Acceptor
-    )
+    llm = FakeLLM(repo=repo, qa_responses=[QA_APPROVED_JSON])
+    approver = RecordingApprover()
     demand = Demand(key="CLI-20", title="Filtrar clientes ativos", description="Permitir filtrar clientes ativos na API.")
-    wf = run_squad_workflow(demand, repo, llm, AutoApprover(), run_build=False, resume=False)
+    wf = run_squad_workflow(demand, repo, llm, approver, run_build=False, resume=False)
     assert wf.status == "done" and wf.qa_dev_cycles == 1
+    assert approver.requested_agents == ["po-refiner", "tech-lead", "po-acceptor"]
     assert kb_path_for(repo).exists()
     kb_text = kb_path_for(repo).read_text(encoding="utf-8")
     assert "Demanda CLI-20" in kb_text and "Padrão aprendido em T1" in kb_text
@@ -133,34 +165,20 @@ def test_orchestrator_end_to_end_and_curates_knowledge(repo):
 
 
 def test_orchestrator_qa_bugfix_loop_recovers(repo):
-    llm = FakeLLM(
-        READY, PRESENT, STORY_JSON,                     # PO Refiner
-        READY, PRESENT, DESIGN_JSON,                    # Tech Lead
-        READY, PRESENT, PLAN_JSON,                      # QA Explorer
-        READY, PRESENT, _dev_out_json(repo, "T1"),      # Dev T1
-        READY, PRESENT, QA_REJECTED_JSON,               # QA Tester (ciclo 1 -> reprova com BUG-1)
-        READY, PRESENT, _dev_out_json(repo, "BUGFIX-1"),  # Dev Bugfix-1
-        READY, PRESENT, QA_APPROVED_JSON,               # QA Tester (ciclo 2 -> aprova)
-        READY, PRESENT, PO_ACCEPTED_JSON,               # PO Acceptor
-    )
+    llm = FakeLLM(repo=repo, qa_responses=[QA_REJECTED_JSON, QA_APPROVED_JSON])
+    approver = RecordingApprover()
     demand = Demand(key="CLI-20", title="Filtrar clientes ativos", description="Permitir filtrar clientes ativos na API.")
-    wf = run_squad_workflow(demand, repo, llm, AutoApprover(), run_build=False, resume=False)
+    wf = run_squad_workflow(demand, repo, llm, approver, run_build=False, resume=False)
     assert wf.status == "done" and wf.qa_dev_cycles == 2
+    assert approver.requested_agents == ["po-refiner", "tech-lead", "po-acceptor"]
     assert (repo / ".squad/demands/CLI-20/03_dev-bugfix-1.json").exists()
 
 
 def test_orchestrator_resume_skips_completed_stages(repo):
-    llm1 = FakeLLM(
-        READY, PRESENT, STORY_JSON,
-        READY, PRESENT, DESIGN_JSON,
-        READY, PRESENT, PLAN_JSON,
-        READY, PRESENT, _dev_out_json(repo, "T1"),
-        READY, PRESENT, QA_APPROVED_JSON,
-        READY, PRESENT, PO_ACCEPTED_JSON,
-    )
+    llm1 = FakeLLM(repo=repo, qa_responses=[QA_APPROVED_JSON])
     demand = Demand(key="CLI-20", title="Filtrar clientes ativos", description="Permitir filtrar clientes ativos na API.")
     run_squad_workflow(demand, repo, llm1, AutoApprover(), run_build=False, resume=False)
 
-    llm2 = FakeLLM()  # Nenhuma chamada de LLM deve ocorrer ao retomar uma demanda já concluída
+    llm2 = FakeLLM(repo=repo, qa_responses=[])  # Nenhuma chamada de LLM deve ocorrer ao retomar uma demanda já concluída
     wf2 = run_squad_workflow(demand, repo, llm2, AutoApprover(), run_build=False, resume=True)
     assert wf2.status == "done" and llm2.calls == []

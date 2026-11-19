@@ -12,6 +12,10 @@ description: Governança de versionamento Git Flow e Trunk-Based Development, no
   - Novas funcionalidades (`Story`, `Task`, `Feature`): `feature/<DEMAND_KEY>-<slug>` (ex.: `feature/CLI-25-reativar-cliente-inativo`)
   - Correções de defeitos (`Bug`): `bugfix/<DEMAND_KEY>-<slug>` (ex.: `bugfix/CLI-30-corrigir-paginacao`)
   - Correções emergenciais (`Hotfix` ou prioridade `Highest`/`Critical` em Bug): `hotfix/<DEMAND_KEY>-<slug>`
+- **Branches Isoladas por Tarefa (Execução Paralela):**
+  - Cada tarefa (`TASK-1`, `TASK-2`...) é implementada em uma branch/worktree própria (`task/<DEMAND_KEY>/<task-id>`) criada a partir da branch principal da demanda.
+  - Após build verde e commit atômico, a branch da tarefa é mergeada (`--no-ff`) de volta para a branch principal da demanda e a branch temporária da tarefa é removida.
+  - Tarefas impedidas nunca são mergeadas na branch da demanda.
 
 ## 2. Commits Atômicos por Tarefa (Conventional Commits)
 - Cada tarefa (`TASK-1`, `TASK-2`, `BUGFIX-1`, etc.) gera **exatamente um commit atômico** na branch da demanda, mas **somente após** o build e os testes automatizados (`mvn -B test`) passarem 100%.

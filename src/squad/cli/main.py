@@ -201,25 +201,49 @@ def run_dev(
     raise typer.Exit(0 if res.status == "done" else 1)
 
 
-# ---------------- Resposta humana às perguntas em aberto do PO ----------------
-@app.command("answer")
-def answer_cmd(
-    demand_key: str = typer.Argument(..., help="Chave da demanda bloqueada (ex.: CLI-27)"),
-    answer: str | None = typer.Argument(None, help="Resposta de negócio (omita para apenas listar as perguntas em aberto)"),
-    question: int | None = typer.Option(None, "--question", "-q", help="Número (1..N) da pergunta a responder; se omitido, a resposta vale para todas"),
-    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+def _handle_answer_or_resolve(
+    demand_key: str,
+    answer: str | None,
+    question: int | None,
+    repo: Path | None,
 ) -> None:
-    """Responde `open_questions` do PO no checkpoint, sem refazer o PO. Depois, rode `run-workflow` novamente para retomar do Tech Lead."""
-    from squad.models import RefinedStory
+    from squad.models import PendingImpedimentState, RefinedStory
 
     target_repo = _resolve_repo_for_existing_key(demand_key, repo)
-    story_file = target_repo / ".squad" / "demands" / demand_key / "01_refined_story.json"
+    demand_dir = target_repo / ".squad" / "demands" / demand_key
+    pending_file = demand_dir / "impediments" / "pending_human.json"
+
+    if pending_file.is_file():
+        pending = PendingImpedimentState.model_validate_json(pending_file.read_text(encoding="utf-8"))
+        if not pending.resolved:
+            rep = pending.human_report
+            if answer is None:
+                typer.secho(f"Impedimento pendente de resolução humana ({demand_key} · {rep.impediment_id}):", bold=True)
+                typer.echo(f"Título: {rep.title}")
+                typer.echo(f"Origem: {rep.origin_summary}")
+                if rep.technical_analysis:
+                    typer.echo(f"Análise Tech Lead: {rep.technical_analysis}")
+                typer.echo(f"Impacto: {rep.business_impact}")
+                for i, q in enumerate(rep.questions_for_human, 1):
+                    typer.echo(f"  {i}. {q}")
+                typer.echo(f'\nResponda com: squad resolve {demand_key} "sua solução"')
+                raise typer.Exit(0)
+            pending.human_resolution = answer.strip()
+            pending.resolved = True
+            pending_file.write_text(pending.model_dump_json(indent=2), encoding="utf-8")
+            for stale in list(demand_dir.glob("*_blocked.json")) + list(demand_dir.glob("*_impeded.json")):
+                stale.unlink()
+            typer.echo(f"Solução humana registrada para {demand_key} ({rep.impediment_id}).")
+            typer.echo("Retome com: squad run-workflow <arquivo-da-demanda>.json")
+            return
+
+    story_file = demand_dir / "01_refined_story.json"
     if not story_file.is_file():
         raise typer.BadParameter(f"Checkpoint do PO não encontrado em {story_file}.")
     story = RefinedStory.model_validate_json(story_file.read_text(encoding="utf-8"))
 
     if not story.open_questions:
-        typer.echo(f"Demanda {demand_key} não possui perguntas em aberto.")
+        typer.echo(f"Demanda {demand_key} não possui perguntas em aberto nem impedimentos pendentes.")
         raise typer.Exit(0)
     if answer is None:
         typer.secho(f"Perguntas em aberto de {demand_key}:", bold=True)
@@ -245,6 +269,28 @@ def answer_cmd(
     typer.echo(f"{len(idx)} pergunta(s) respondida(s); restam {len(story.open_questions)} em aberto.")
     if not story.open_questions:
         typer.echo("Retome com: squad run-workflow <arquivo-da-demanda>.json")
+
+
+# ---------------- Resposta humana às perguntas em aberto do PO / impedimentos ----------------
+@app.command("answer")
+def answer_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda bloqueada ou impedida (ex.: CLI-27)"),
+    answer: str | None = typer.Argument(None, help="Resposta de negócio (omita para apenas listar pendências)"),
+    question: int | None = typer.Option(None, "--question", "-q", help="Número (1..N) da pergunta a responder; se omitido, a resposta vale para todas"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+) -> None:
+    """Responde `open_questions` do PO ou impedimento pendente no checkpoint. Depois, rode `run-workflow` para retomar."""
+    _handle_answer_or_resolve(demand_key, answer, question, repo)
+
+
+@app.command("resolve")
+def resolve_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda com impedimento humano pendente (ex.: CLI-28)"),
+    resolution: str | None = typer.Argument(None, help="Decisão/solução humana para o PO revisar a história"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+) -> None:
+    """Registra a solução humana de um impedimento para o PO revisar a história e reiniciar o ciclo em `run-workflow`."""
+    _handle_answer_or_resolve(demand_key, resolution, None, repo)
 
 
 # ---------------- QA e Aceite Final do PO (Fase 4) ----------------
@@ -354,7 +400,7 @@ def learn_cmd(
     dev_outputs = [
         DevOutput.model_validate_json(p.read_text(encoding="utf-8"))
         for p in sorted(base.glob("03_dev-task-*.json"))
-        if not any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "summary.json"))
+        if not any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "_impeded.json", "summary.json"))
     ]
     qa_report = QAReport.model_validate_json((base / "05_qa_report.json").read_text(encoding="utf-8"))
     acceptance = POAcceptance.model_validate_json((base / "06_po_acceptance.json").read_text(encoding="utf-8"))

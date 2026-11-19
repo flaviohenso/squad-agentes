@@ -1,9 +1,11 @@
-"""Orquestrador ponta a ponta da Squad (Fases 5 e 6):
-PO (Refinamento) → Tech Lead → [Devs ‖ QA Explorer] → QA Tester → (Loop de correção de Bugs → Devs) → PO (Aceite Final) → Aprendizado RAG (L2/L4/L5).
+"""Orquestrador ponta a ponta da Squad:
+PO (Refinamento) → Tech Lead → [Devs (branches/worktrees paralelas) ‖ QA Explorer] → (Impedimentos: TechLead → PO → Humano → Revisão PO → Reinício) → QA Tester → (Loop Bugfix) → PO (Aceite Final) → PR + Aprendizado RAG.
 """
 from __future__ import annotations
 
 import json
+import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
@@ -24,22 +26,27 @@ from squad.core.sandbox import BuildRunner
 from squad.models import (
     BugReport,
     Demand,
-    DevInput,
     DevOutput,
     DevTask,
+    HumanImpedimentReport,
+    ImpedimentReport,
+    PendingImpedimentState,
     POAcceptance,
     POAcceptInput,
+    POImpedimentInput,
+    POReviseStoryInput,
     QAExploreInput,
     QAReport,
     QATestInput,
     RefinedStory,
     TechDesign,
+    TechLeadImpedimentInput,
     TechLeadInput,
     TestPlan,
 )
 from squad.rag.curator import curate_demand_knowledge
-import time
-from squad.workflow.development import topological_waves
+from squad.rag.indexer import db_path_for, index_repo
+from squad.workflow.development import execute_dev_waves
 from squad.workflow.report import StepExecutionRecord, generate_delivery_report
 
 
@@ -49,6 +56,7 @@ class SquadWorkflowResult(BaseModel):
     stopped_at: str | None = None
     qa_dev_cycles: int = 0
     po_tl_cycles: int = 0
+    impediment_cycles: int = 0
     git_strategy: str = ""
     base_branch: str = ""
     branch_name: str = ""
@@ -70,7 +78,10 @@ def _save(out: Path, name: str, obj: BaseModel | dict) -> str:
 
 
 def _bugfix_task_from_bugs(bugs: list[BugReport], cycle: int, all_criteria_ids: list[str]) -> DevTask:
-    desc_lines = [f"- [{b.id} | {b.severity}] {b.title}: Esperado={b.expected} | Atual={b.actual} (Reprodução: {b.steps_to_reproduce})" for b in bugs]
+    desc_lines = [
+        f"- [{b.id} | {b.severity}] {b.title}: Esperado={b.expected} | Atual={b.actual} (Reprodução: {b.steps_to_reproduce})"
+        for b in bugs
+    ]
     hints = [b.file_hint for b in bugs if b.file_hint]
     return DevTask(
         id=f"BUGFIX-{cycle}",
@@ -84,6 +95,70 @@ def _bugfix_task_from_bugs(bugs: list[BugReport], cycle: int, all_criteria_ids: 
     )
 
 
+def _write_human_impediment_markdown(imp_dir: Path, report: HumanImpedimentReport) -> Path:
+    imp_dir.mkdir(parents=True, exist_ok=True)
+    md_path = imp_dir / f"{report.impediment_id}_human_report.md"
+    lines = [
+        f"# Relatório de Impedimento para Resolução Humana — `{report.demand_key}` ({report.impediment_id})",
+        "",
+        f"## {report.title}",
+        "",
+        f"- **Origem:** {report.origin_summary}",
+    ]
+    if report.affected_criteria:
+        lines.append(f"- **Critérios afetados:** {', '.join(report.affected_criteria)}")
+    lines += [
+        "",
+        "### Análise Técnica (Tech Lead)",
+        report.technical_analysis or "_Não informada._",
+        "",
+        "### Impacto de Negócio (PO)",
+        report.business_impact,
+        "",
+        "### Perguntas para Resolução Humana",
+        *[f"{i}. {q}" for i, q in enumerate(report.questions_for_human, 1)],
+        "",
+    ]
+    if report.suggested_options:
+        lines += [
+            "### Opções Sugeridas",
+            *[f"- {opt}" for opt in report.suggested_options],
+            "",
+        ]
+    if report.impediments:
+        lines += ["### Detalhes Técnicos Originais"]
+        for imp in report.impediments:
+            lines.append(f"- **[{imp.origin_agent or imp.task_id}] ({imp.category})** {imp.summary}: {imp.details}")
+        lines.append("")
+    lines.append(
+        f"> **Como responder:** execute `squad resolve {report.demand_key} \"<sua decisão>\"` "
+        f"(ou `squad answer {report.demand_key} \"<sua decisão>\"`) e depois retome com `squad run-workflow`."
+    )
+    md_path.write_text("\n".join(lines), encoding="utf-8")
+    return md_path
+
+
+def _invalidate_downstream_checkpoints(out: Path) -> None:
+    """Remove artefatos derivados após revisão de história para reiniciar o ciclo limpo a partir do Tech Lead."""
+    for name in (
+        "02_tech_design.json",
+        "03_dev_summary.json",
+        "04_test_plan.json",
+        "05_qa_report.json",
+        "06_po_acceptance.json",
+    ):
+        p = out / name
+        if p.is_file():
+            p.unlink()
+    for pattern in ("02_tech-lead_*.json", "03_dev-*.json", "04_qa-explorer_*.json", "05_qa-tester_*.json", "06_po-acceptor_*.json"):
+        for f in out.glob(pattern):
+            if f.is_file():
+                f.unlink()
+    before_dir = out / "before"
+    if before_dir.exists():
+        shutil.rmtree(before_dir, ignore_errors=True)
+
+
 def run_squad_workflow(
     demand: Demand,
     repo: Path,
@@ -93,16 +168,23 @@ def run_squad_workflow(
     run_build: bool = True,
     resume: bool = True,
     max_qa_loops: int = 3,
-    parallel_explore_and_dev: bool = False,
+    max_impediment_cycles: int = 3,
+    parallel_explore_and_dev: bool = True,
     on_Complete_hook: Callable[[SquadWorkflowResult], None] | None = None,
     out_dir: Path | None = None,
     gitflow: GitFlowManager | None = None,
 ) -> SquadWorkflowResult:
-    """Executa o grafo completo da Squad com checkpoints em disco e loop QA↔Dev."""
+    """Executa o grafo completo da Squad com paralelismo em worktrees, escalonamento de impedimentos e loop QA↔Dev."""
     repo = Path(repo).resolve()
     out = out_dir or repo / ".squad" / "demands" / demand.key
+    imp_dir = out / "impediments"
+    pending_file = imp_dir / "pending_human.json"
+    if not resume and pending_file.exists():
+        pending_file.unlink()
+
     wf = SquadWorkflowResult(demand_key=demand.key, status="done")
     wf.artifacts.append(_save(out, "00_demand.json", demand))
+    gf = gitflow or GitFlowManager(repo)
 
     def account(r: AgentResult) -> None:
         wf.usage.input_tokens += r.usage.input_tokens
@@ -125,7 +207,7 @@ def run_squad_workflow(
         wf.gaps = r.gaps or ([r.feedback] if r.feedback else [])
         art = _save(out, artifact_name, r)
         wf.artifacts.append(art)
-        if not any(s.agent == r.agent and s.status in ("failed", "blocked", "rejected") for s in wf.steps):
+        if not any(s.agent == r.agent and s.status in ("failed", "blocked", "rejected", "impeded") for s in wf.steps):
             wf.steps.append(
                 StepExecutionRecord(
                     agent=r.agent,
@@ -141,7 +223,7 @@ def run_squad_workflow(
         finalize_report()
         return wf
 
-    # 1. PO Refinamento
+    # 1. PO Refinamento (mantém gate humano de aprovação)
     story_file = out / "01_refined_story.json"
     if resume and story_file.exists():
         story = RefinedStory.model_validate_json(story_file.read_text(encoding="utf-8"))
@@ -190,241 +272,499 @@ def run_squad_workflow(
             )
         )
 
-    # 2. Tech Lead (Desenho Técnico)
-    design_file = out / "02_tech_design.json"
-    if resume and design_file.exists():
-        design = TechDesign.model_validate_json(design_file.read_text(encoding="utf-8"))
-        wf.artifacts.append(str(design_file))
-        wf.steps.append(
-            StepExecutionRecord(
-                agent="tech-lead",
-                role="Tech Lead (Arquitetura)",
-                status="resumed",
-                summary=f"Retomado do checkpoint ({len(design.tasks)} tarefas, {len(design.api_contract)} endpoints).",
-                artifact=str(design_file),
+    # Loop externo: ciclo TechLead → [Devs ‖ QA Explorer] (reinicia quando o PO revisa a história)
+    design: TechDesign | None = None
+    branch_info = None
+    dev_outputs: list[DevOutput] = []
+    test_plan: TestPlan | None = None
+    need_branch_reset = False
+
+    while True:
+        # Retomada de impedimento humano pendente (quando pausado em execução anterior)
+        if resume and pending_file.is_file():
+            pending = PendingImpedimentState.model_validate_json(pending_file.read_text(encoding="utf-8"))
+            if not pending.resolved:
+                ans = approver.resolve_impediment(pending.human_report)
+                if not ans:
+                    wf.status = "po:waiting_human_impediment"
+                    wf.stopped_at = "po"
+                    wf.gaps = pending.human_report.questions_for_human
+                    finalize_report()
+                    return wf
+                pending.human_resolution = ans
+                pending.resolved = True
+                _save(imp_dir, "pending_human.json", pending)
+
+            t0_rev = time.perf_counter()
+            rev_res = POAgent(llm, approver).revise_story(
+                POReviseStoryInput(
+                    demand=demand,
+                    current_story=story,
+                    impediments=pending.impediments,
+                    tech_lead_analysis=pending.tech_lead_analysis,
+                    human_report=pending.human_report,
+                    human_resolution=pending.human_resolution,
+                )
             )
-        )
-    else:
-        t0 = time.perf_counter()
-        tl_res = TechLeadAgent(llm, approver, repo=repo).run(TechLeadInput(story=story, priority=demand.priority))
-        dt = time.perf_counter() - t0
-        account(tl_res)
-        if tl_res.status != Status.DONE or tl_res.output is None:
+            dt_rev = time.perf_counter() - t0_rev
+            account(rev_res)
+            if rev_res.status != Status.DONE or rev_res.output is None:
+                return fail(rev_res, f"01_po_revise_{rev_res.status.value}.json", "Product Owner (Revisão pós-impedimento)")
+
+            _save(imp_dir, f"01_refined_story_before_{pending.impediment_id}.json", story)
+            story = rev_res.output
+            art_rev = _save(out, "01_refined_story.json", story)
+            wf.artifacts.append(art_rev)
+            _save(imp_dir, f"{pending.impediment_id}_resolved.json", pending)
+            pending_file.unlink(missing_ok=True)
+            _invalidate_downstream_checkpoints(out)
+            wf.impediment_cycles = max(wf.impediment_cycles, pending.cycle)
+            wf.po_tl_cycles += 1
+            need_branch_reset = True
+            wf.steps.append(
+                StepExecutionRecord(
+                    agent="po",
+                    role="Product Owner (Revisão pós-impedimento)",
+                    status="done",
+                    summary=f"História revisada após solução humana de {pending.impediment_id}; ciclo reiniciado.",
+                    duration_seconds=dt_rev,
+                    input_tokens=rev_res.usage.input_tokens,
+                    output_tokens=rev_res.usage.output_tokens,
+                    artifact=art_rev,
+                )
+            )
+
+        # 2. Tech Lead (Desenho Técnico — mantém gate humano de aprovação)
+        design_file = out / "02_tech_design.json"
+        if resume and not need_branch_reset and design_file.exists():
+            design = TechDesign.model_validate_json(design_file.read_text(encoding="utf-8"))
+            wf.artifacts.append(str(design_file))
+            wf.steps.append(
+                StepExecutionRecord(
+                    agent="tech-lead",
+                    role="Tech Lead (Arquitetura)",
+                    status="resumed",
+                    summary=f"Retomado do checkpoint ({len(design.tasks)} tarefas, {len(design.api_contract)} endpoints).",
+                    artifact=str(design_file),
+                )
+            )
+        else:
+            t0 = time.perf_counter()
+            tl_res = TechLeadAgent(llm, approver, repo=repo).run(TechLeadInput(story=story, priority=demand.priority))
+            dt = time.perf_counter() - t0
+            account(tl_res)
+            if tl_res.status != Status.DONE or tl_res.output is None:
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent=tl_res.agent,
+                        role="Tech Lead (Arquitetura)",
+                        status=tl_res.status.value,
+                        summary="Falha/bloqueio na elaboração do TechDesign.",
+                        duration_seconds=dt,
+                        input_tokens=tl_res.usage.input_tokens,
+                        output_tokens=tl_res.usage.output_tokens,
+                        errors=tl_res.gaps or ([tl_res.feedback] if tl_res.feedback else []),
+                    )
+                )
+                return fail(tl_res, f"02_{tl_res.agent}_{tl_res.status.value}.json", "Tech Lead (Arquitetura)")
+            design = tl_res.output
+            art = _save(out, "02_tech_design.json", design)
+            wf.artifacts.append(art)
             wf.steps.append(
                 StepExecutionRecord(
                     agent=tl_res.agent,
                     role="Tech Lead (Arquitetura)",
-                    status=tl_res.status.value,
-                    summary="Falha/bloqueio na elaboração do TechDesign.",
+                    status="done",
+                    summary=f"{len(design.api_contract)} endpoint(s) no contrato, {len(design.tasks)} tarefas de Dev e {len(design.adrs)} ADR(s).",
                     duration_seconds=dt,
                     input_tokens=tl_res.usage.input_tokens,
                     output_tokens=tl_res.usage.output_tokens,
-                    errors=tl_res.gaps or ([tl_res.feedback] if tl_res.feedback else []),
-                )
-            )
-            return fail(tl_res, f"02_{tl_res.agent}_{tl_res.status.value}.json", "Tech Lead (Arquitetura)")
-        design = tl_res.output
-        art = _save(out, "02_tech_design.json", design)
-        wf.artifacts.append(art)
-        wf.steps.append(
-            StepExecutionRecord(
-                agent=tl_res.agent,
-                role="Tech Lead (Arquitetura)",
-                status="done",
-                summary=f"{len(design.api_contract)} endpoint(s) no contrato, {len(design.tasks)} tarefas de Dev e {len(design.adrs)} ADR(s).",
-                duration_seconds=dt,
-                input_tokens=tl_res.usage.input_tokens,
-                output_tokens=tl_res.usage.output_tokens,
-                artifact=art,
-            )
-        )
-
-    # Preparação de Git Flow / Trunk-Based antes da execução dos Devs
-    gf = gitflow or GitFlowManager(repo)
-    branch_info = gf.prepare_demand_branch(demand, approver)
-    if branch_info.enabled:
-        wf.git_strategy = branch_info.strategy
-        wf.base_branch = branch_info.base_branch
-        wf.branch_name = branch_info.branch_name
-
-    # 3. Fan-out: Devs (por tarefa) ‖ QA Explorer (elaboração de cenários)
-    ac_by_id = {ac.id: ac for ac in story.acceptance_criteria}
-    dev_outputs: list[DevOutput] = []
-
-    def _run_qa_explorer_branch() -> tuple[AgentResult[TestPlan], float, bool]:
-        plan_file = out / "04_test_plan.json"
-        if resume and plan_file.exists():
-            plan = TestPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
-            return AgentResult(agent="qa-explorer", status=Status.DONE, output=plan), 0.0, True
-        t0 = time.perf_counter()
-        exp = QAExplorerAgent(llm, approver, repo=repo)
-        res_exp = exp.run(
-            QAExploreInput(
-                demand_key=design.demand_key,
-                story=story,
-                api_contract=design.api_contract,
-                qa_handoff=design.qa_handoff,
-            )
-        )
-        return res_exp, time.perf_counter() - t0, False
-
-    def _run_devs_branch() -> tuple[list[DevOutput], AgentResult | None, list[StepExecutionRecord]]:
-        outputs: list[DevOutput] = []
-        dev_steps: list[StepExecutionRecord] = []
-        for wave in topological_waves(design.tasks):
-            for t in wave:
-                agent_name = f"dev-{t.id.lower()}"
-                t_file = out / f"03_{agent_name}.json"
-                if resume and t_file.exists():
-                    loaded_dev = DevOutput.model_validate_json(t_file.read_text(encoding="utf-8"))
-                    if gf.ensure_task_committed(
-                        demand_key=design.demand_key,
-                        task_id=t.id,
-                        task_title=t.title,
-                        dev_output=loaded_dev,
-                        branch_name=branch_info.branch_name,
-                    ):
-                        _save(out, f"03_{agent_name}.json", loaded_dev)
-                    outputs.append(loaded_dev)
-                    commit_info = f" | commit `{loaded_dev.commit_hash}`" if loaded_dev.commit_hash else ""
-                    dev_steps.append(
-                        StepExecutionRecord(
-                            agent=agent_name,
-                            role=f"Engenheiro de Software ({t.id})",
-                            status="resumed",
-                            summary=f"Retomado do checkpoint: {t.title} ({len(loaded_dev.changes)} arquivo(s)){commit_info}.",
-                            artifact=str(t_file),
-                        )
-                    )
-                    continue
-                t0 = time.perf_counter()
-                dev = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, gitflow=gf)
-                dev.config.name = agent_name
-                covered = [ac_by_id[cid] for cid in t.covers_criteria if cid in ac_by_id] or story.acceptance_criteria
-                r = dev.run(
-                    DevInput(
-                        demand_key=design.demand_key,
-                        task=t,
-                        design_summary=design.summary,
-                        approach=design.approach,
-                        api_contract=design.api_contract,
-                        acceptance_criteria=covered,
-                        branch_name=branch_info.branch_name,
-                    )
-                )
-                dt = time.perf_counter() - t0
-                account(r)
-                if r.status != Status.DONE or r.output is None:
-                    dev_steps.append(
-                        StepExecutionRecord(
-                            agent=agent_name,
-                            role=f"Engenheiro de Software ({t.id})",
-                            status=r.status.value,
-                            summary=f"Falha ao implementar {t.id}: {t.title}",
-                            duration_seconds=dt,
-                            input_tokens=r.usage.input_tokens,
-                            output_tokens=r.usage.output_tokens,
-                            errors=r.gaps or ([r.feedback] if r.feedback else []),
-                        )
-                    )
-                    return outputs, r, dev_steps
-                outputs.append(r.output)
-                art = _save(out, f"03_{agent_name}.json", r.output)
-                wf.artifacts.append(art)
-                commit_info = f" | commit `{r.output.commit_hash}` ({r.output.commit_message})" if r.output.commit_hash else ""
-                dev_steps.append(
-                    StepExecutionRecord(
-                        agent=agent_name,
-                        role=f"Engenheiro de Software ({t.id})",
-                        status="done",
-                        summary=(
-                            f"{t.title} — {len(r.output.changes)} arquivo(s) alterado(s), "
-                            f"{len(r.output.tests_added_or_updated)} teste(s){commit_info}."
-                        ),
-                        duration_seconds=dt,
-                        input_tokens=r.usage.input_tokens,
-                        output_tokens=r.usage.output_tokens,
-                        artifact=art,
-                    )
-                )
-        return outputs, None, dev_steps
-
-    if parallel_explore_and_dev:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            fut_exp = pool.submit(_run_qa_explorer_branch)
-            fut_dev = pool.submit(_run_devs_branch)
-            exp_res, exp_dt, exp_resumed = fut_exp.result()
-            dev_outputs, dev_err, dev_steps = fut_dev.result()
-    else:
-        exp_res, exp_dt, exp_resumed = _run_qa_explorer_branch()
-        if exp_res.status == Status.DONE and exp_res.output is not None:
-            if not exp_resumed:
-                account(exp_res)
-                art = _save(out, "04_test_plan.json", exp_res.output)
-                wf.artifacts.append(art)
-            else:
-                art = str(out / "04_test_plan.json")
-            wf.steps.append(
-                StepExecutionRecord(
-                    agent="qa-explorer",
-                    role="QA (Exploração de Cenários)",
-                    status="resumed" if exp_resumed else "done",
-                    summary=f"{len(exp_res.output.scenarios)} cenários de teste mapeados.",
-                    duration_seconds=exp_dt,
-                    input_tokens=exp_res.usage.input_tokens,
-                    output_tokens=exp_res.usage.output_tokens,
                     artifact=art,
                 )
             )
-        else:
-            account(exp_res)
-            wf.steps.append(
-                StepExecutionRecord(
-                    agent=exp_res.agent,
-                    role="QA (Exploração de Cenários)",
-                    status=exp_res.status.value,
-                    summary="Falha na elaboração do plano de testes.",
-                    duration_seconds=exp_dt,
-                    input_tokens=exp_res.usage.input_tokens,
-                    output_tokens=exp_res.usage.output_tokens,
-                    errors=exp_res.gaps or ([exp_res.feedback] if exp_res.feedback else []),
+
+        # Preparação da branch principal da demanda (a partir de develop/main)
+        if branch_info is None:
+            branch_info = gf.prepare_demand_branch(demand, approver)
+            if branch_info.enabled:
+                wf.git_strategy = branch_info.strategy
+                wf.base_branch = branch_info.base_branch
+                wf.branch_name = branch_info.branch_name
+        if need_branch_reset and branch_info.enabled:
+            gf.reset_demand_branch(demand.key, branch_info.branch_name, branch_info.base_branch)
+            need_branch_reset = False
+
+        if not db_path_for(repo).exists():
+            index_repo(repo)
+
+        # 3. Loop interno: [Devs (worktrees paralelas) ‖ QA Explorer] com resolução de impedimentos pelo TechLead
+        restart_from_techlead = False
+        inner_resume = resume
+
+        while True:
+            assert design is not None
+            assert branch_info is not None
+
+            def _run_qa_explorer_branch() -> tuple[AgentResult[TestPlan], float, bool]:
+                plan_file = out / "04_test_plan.json"
+                if inner_resume and plan_file.exists():
+                    plan = TestPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
+                    if plan.execution_status == "completed":
+                        return AgentResult(agent="qa-explorer", status=Status.DONE, output=plan), 0.0, True
+                t0_exp = time.perf_counter()
+                exp = QAExplorerAgent(llm, approver, repo=repo)
+                res_exp = exp.run(
+                    QAExploreInput(
+                        demand_key=design.demand_key,
+                        story=story,
+                        api_contract=design.api_contract,
+                        qa_handoff=design.qa_handoff,
+                    )
+                )
+                return res_exp, time.perf_counter() - t0_exp, False
+
+            def _run_devs_branch():
+                return execute_dev_waves(
+                    story=story,
+                    design=design,
+                    repo=repo,
+                    llm=llm,
+                    approver=approver,
+                    branch_info=branch_info,
+                    gitflow=gf,
+                    out_dir=out,
+                    builder=builder,
+                    run_build=run_build,
+                    resume=inner_resume,
+                )
+
+            if parallel_explore_and_dev:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_exp = pool.submit(_run_qa_explorer_branch)
+                    fut_dev = pool.submit(_run_devs_branch)
+                    exp_res, exp_dt, exp_resumed = fut_exp.result()
+                    dev_exec = fut_dev.result()
+            else:
+                exp_res, exp_dt, exp_resumed = _run_qa_explorer_branch()
+                if exp_res.status == Status.IMPEDED:
+                    dev_exec = execute_dev_waves(
+                        story=story,
+                        design=design,
+                        repo=repo,
+                        llm=llm,
+                        approver=approver,
+                        branch_info=branch_info,
+                        gitflow=gf,
+                        out_dir=out,
+                        tasks=[],
+                        builder=builder,
+                        run_build=run_build,
+                        resume=inner_resume,
+                    )
+                elif exp_res.status != Status.DONE or exp_res.output is None:
+                    account(exp_res)
+                    return fail(exp_res, f"04_{exp_res.agent}_{exp_res.status.value}.json", "QA (Exploração de Cenários)")
+                else:
+                    dev_exec = _run_devs_branch()
+
+            # Contabiliza QA Explorer
+            if not exp_resumed:
+                account(exp_res)
+            if exp_res.status == Status.DONE and exp_res.output is not None:
+                if not exp_resumed:
+                    art_exp = _save(out, "04_test_plan.json", exp_res.output)
+                    wf.artifacts.append(art_exp)
+                else:
+                    art_exp = str(out / "04_test_plan.json")
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="qa-explorer",
+                        role="QA (Exploração de Cenários)",
+                        status="resumed" if exp_resumed else "done",
+                        summary=f"{len(exp_res.output.scenarios)} cenários de teste mapeados.",
+                        duration_seconds=exp_dt,
+                        input_tokens=exp_res.usage.input_tokens,
+                        output_tokens=exp_res.usage.output_tokens,
+                        artifact=art_exp,
+                    )
+                )
+            elif exp_res.status == Status.IMPEDED:
+                art_exp_imp = _save(out, "04_qa-explorer_impeded.json", exp_res)
+                wf.artifacts.append(art_exp_imp)
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="qa-explorer",
+                        role="QA (Exploração de Cenários)",
+                        status="impeded",
+                        summary=f"Impedimento na exploração: {(exp_res.gaps or ['impedimento'])[0]}",
+                        duration_seconds=exp_dt,
+                        input_tokens=exp_res.usage.input_tokens,
+                        output_tokens=exp_res.usage.output_tokens,
+                        artifact=art_exp_imp,
+                        errors=exp_res.gaps,
+                    )
+                )
+            else:
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent=exp_res.agent,
+                        role="QA (Exploração de Cenários)",
+                        status=exp_res.status.value,
+                        summary="Falha na elaboração do plano de testes.",
+                        duration_seconds=exp_dt,
+                        input_tokens=exp_res.usage.input_tokens,
+                        output_tokens=exp_res.usage.output_tokens,
+                        errors=exp_res.gaps or ([exp_res.feedback] if exp_res.feedback else []),
+                    )
+                )
+                gf.cleanup_demand_worktrees(demand.key, delete_branches=True)
+                wf.steps.extend(dev_exec.steps)
+                wf.usage.input_tokens += dev_exec.usage.input_tokens
+                wf.usage.output_tokens += dev_exec.usage.output_tokens
+                wf.usage.cost_usd += dev_exec.usage.cost_usd
+                return fail(exp_res, f"04_{exp_res.agent}_{exp_res.status.value}.json", "QA (Exploração de Cenários)")
+
+            # Contabiliza Devs
+            wf.usage.input_tokens += dev_exec.usage.input_tokens
+            wf.usage.output_tokens += dev_exec.usage.output_tokens
+            wf.usage.cost_usd += dev_exec.usage.cost_usd
+            wf.steps.extend(dev_exec.steps)
+            for a in dev_exec.artifacts:
+                if a not in wf.artifacts:
+                    wf.artifacts.append(a)
+
+            if dev_exec.error_result is not None:
+                gf.cleanup_demand_worktrees(demand.key, delete_branches=True)
+                return fail(dev_exec.error_result, f"03_{dev_exec.error_result.agent}_{dev_exec.error_result.status.value}.json", "Engenheiro de Software")
+
+            # Coleta impedimentos (Dev + QA Explorer)
+            all_impediments: list[ImpedimentReport] = list(dev_exec.impediments)
+            if exp_res.status == Status.IMPEDED:
+                qa_imp = exp_res.impediment or ImpedimentReport(
+                    origin_agent="qa-explorer",
+                    category="business",
+                    summary="Impedimento reportado pelo QA Explorer",
+                    details="; ".join(exp_res.gaps) or "Inconsistência nos critérios ou contrato.",
+                )
+                all_impediments.append(qa_imp)
+
+            if not all_impediments:
+                dev_outputs = dev_exec.outputs
+                test_plan = exp_res.output
+                break
+
+            # Fluxo de Impedimentos: Tech Lead -> PO -> Humano -> Revisão PO -> Reinício
+            if wf.impediment_cycles >= max_impediment_cycles:
+                gf.cleanup_demand_worktrees(demand.key, delete_branches=True)
+                wf.status = "impediment:max_cycles"
+                wf.stopped_at = all_impediments[0].origin_agent or "dev"
+                wf.gaps = [f"[{i.origin_agent}] {i.summary}" for i in all_impediments]
+                finalize_report()
+                return wf
+
+            wf.impediment_cycles += 1
+            imp_id = f"IMP-{wf.impediment_cycles}"
+            _save(imp_dir, f"{imp_id}_impediments.json", {"impediments": [i.model_dump() for i in all_impediments]})
+
+            # Nível 1: Tech Lead analisa se consegue resolver tecnicamente
+            t0_tl_imp = time.perf_counter()
+            tl_imp_res = TechLeadAgent(llm, approver, repo=repo).resolve_impediment(
+                TechLeadImpedimentInput(
+                    demand_key=demand.key,
+                    story=story,
+                    design=design,
+                    impediments=all_impediments,
                 )
             )
-            return fail(exp_res, f"04_{exp_res.agent}_{exp_res.status.value}.json", "QA (Exploração de Cenários)")
-        dev_outputs, dev_err, dev_steps = _run_devs_branch()
+            dt_tl_imp = time.perf_counter() - t0_tl_imp
+            account(tl_imp_res)
+            if tl_imp_res.status != Status.DONE or tl_imp_res.output is None:
+                return fail(tl_imp_res, f"impediments/{imp_id}_tech-lead_{tl_imp_res.status.value}.json", "Tech Lead (Impedimento)")
 
-    if parallel_explore_and_dev:
-        if exp_res.status != Status.DONE or exp_res.output is None:
-            account(exp_res)
-            wf.steps.extend(dev_steps)
-            return fail(exp_res, f"04_{exp_res.agent}_{exp_res.status.value}.json", "QA (Exploração de Cenários)")
-        if not exp_resumed:
-            account(exp_res)
-            art = _save(out, "04_test_plan.json", exp_res.output)
-            wf.artifacts.append(art)
-        else:
-            art = str(out / "04_test_plan.json")
-        wf.steps.append(
-            StepExecutionRecord(
-                agent="qa-explorer",
-                role="QA (Exploração de Cenários)",
-                status="resumed" if exp_resumed else "done",
-                summary=f"{len(exp_res.output.scenarios)} cenários de teste mapeados.",
-                duration_seconds=exp_dt,
-                input_tokens=exp_res.usage.input_tokens,
-                output_tokens=exp_res.usage.output_tokens,
-                artifact=art,
+            tl_resolution = tl_imp_res.output
+            art_tl_imp = _save(imp_dir, f"{imp_id}_techlead_resolution.json", tl_resolution)
+            wf.artifacts.append(art_tl_imp)
+
+            if tl_resolution.outcome == "resolved" and tl_resolution.updated_design is not None:
+                _save(imp_dir, f"02_tech_design_before_{imp_id}.json", design)
+                design = tl_resolution.updated_design
+                art_new_design = _save(out, "02_tech_design.json", design)
+                wf.artifacts.append(art_new_design)
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="tech-lead",
+                        role="Tech Lead (Resolução de Impedimento)",
+                        status="done",
+                        summary=f"{imp_id} resolvido tecnicamente: {tl_resolution.analysis[:180]}",
+                        duration_seconds=dt_tl_imp,
+                        input_tokens=tl_imp_res.usage.input_tokens,
+                        output_tokens=tl_imp_res.usage.output_tokens,
+                        artifact=art_tl_imp,
+                    )
+                )
+                # Remove checkpoints das tarefas afetadas/impedidas para reexecução
+                rerun_ids = {tid.lower() for tid in tl_resolution.tasks_to_rerun}
+                rerun_ids.update(i.task_id.lower() for i in all_impediments if i.task_id)
+                for tid in rerun_ids:
+                    for p in out.glob(f"03_dev-{tid}*.json"):
+                        p.unlink(missing_ok=True)
+                if tl_resolution.rerun_qa_explorer or exp_res.status == Status.IMPEDED:
+                    (out / "04_test_plan.json").unlink(missing_ok=True)
+                    (out / "04_qa-explorer_impeded.json").unlink(missing_ok=True)
+                inner_resume = True
+                continue
+
+            # Tech Lead não resolveu -> escala ao PO
+            wf.steps.append(
+                StepExecutionRecord(
+                    agent="tech-lead",
+                    role="Tech Lead (Escalonamento de Impedimento)",
+                    status="done",
+                    summary=f"{imp_id} escalado ao PO: {tl_resolution.escalation_reason[:180]}",
+                    duration_seconds=dt_tl_imp,
+                    input_tokens=tl_imp_res.usage.input_tokens,
+                    output_tokens=tl_imp_res.usage.output_tokens,
+                    artifact=art_tl_imp,
+                )
             )
-        )
 
-    wf.steps.extend(dev_steps)
-    test_plan = exp_res.output
+            # Nível 2: PO analisa se consegue resolver ou precisa de decisão humana
+            t0_po_imp = time.perf_counter()
+            po_imp_res = POAgent(llm, approver).analyze_impediment(
+                POImpedimentInput(
+                    demand=demand,
+                    story=story,
+                    impediments=all_impediments,
+                    tech_lead_analysis=tl_resolution.analysis,
+                    business_questions=tl_resolution.business_questions,
+                )
+            )
+            dt_po_imp = time.perf_counter() - t0_po_imp
+            account(po_imp_res)
+            if po_imp_res.status != Status.DONE or po_imp_res.output is None:
+                return fail(po_imp_res, f"impediments/{imp_id}_po_{po_imp_res.status.value}.json", "Product Owner (Impedimento)")
+
+            po_resolution = po_imp_res.output
+            art_po_imp = _save(imp_dir, f"{imp_id}_po_resolution.json", po_resolution)
+            wf.artifacts.append(art_po_imp)
+
+            if po_resolution.outcome == "resolved" and po_resolution.revised_story is not None:
+                _save(imp_dir, f"01_refined_story_before_{imp_id}.json", story)
+                story = po_resolution.revised_story
+                art_story_rev = _save(out, "01_refined_story.json", story)
+                wf.artifacts.append(art_story_rev)
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="po",
+                        role="Product Owner (Resolução de Impedimento)",
+                        status="done",
+                        summary=f"{imp_id} resolvido pelo PO; história revisada e ciclo reiniciado.",
+                        duration_seconds=dt_po_imp,
+                        input_tokens=po_imp_res.usage.input_tokens,
+                        output_tokens=po_imp_res.usage.output_tokens,
+                        artifact=art_story_rev,
+                    )
+                )
+                _invalidate_downstream_checkpoints(out)
+                need_branch_reset = True
+                wf.po_tl_cycles += 1
+                restart_from_techlead = True
+                break
+
+            # PO precisa de resolução humana -> gera relatório detalhado e aguarda humano
+            human_report = po_resolution.human_report
+            assert human_report is not None
+            if human_report.impediment_id != imp_id:
+                human_report = human_report.model_copy(update={"impediment_id": imp_id})
+            report_md = _write_human_impediment_markdown(imp_dir, human_report)
+            _save(imp_dir, f"{imp_id}_human_report.json", human_report)
+            wf.artifacts.append(str(report_md))
+
+            pending_state = PendingImpedimentState(
+                impediment_id=imp_id,
+                demand_key=demand.key,
+                cycle=wf.impediment_cycles,
+                impediments=all_impediments,
+                tech_lead_analysis=tl_resolution.analysis,
+                human_report=human_report,
+                resolved=False,
+            )
+            _save(imp_dir, "pending_human.json", pending_state)
+
+            human_answer = approver.resolve_impediment(human_report)
+            if not human_answer:
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="po",
+                        role="Product Owner (Aguardando Solução Humana)",
+                        status="impeded",
+                        summary=f"{imp_id}: aguardando resolução humana ({human_report.title}).",
+                        duration_seconds=dt_po_imp,
+                        input_tokens=po_imp_res.usage.input_tokens,
+                        output_tokens=po_imp_res.usage.output_tokens,
+                        artifact=str(report_md),
+                        errors=human_report.questions_for_human,
+                    )
+                )
+                wf.status = "po:waiting_human_impediment"
+                wf.stopped_at = "po"
+                wf.gaps = human_report.questions_for_human
+                finalize_report()
+                return wf
+
+            # Humano respondeu sincronamente -> PO revisa história e reinicia ciclo
+            pending_state.human_resolution = human_answer
+            pending_state.resolved = True
+            _save(imp_dir, f"{imp_id}_resolved.json", pending_state)
+            pending_file.unlink(missing_ok=True)
+
+            t0_rev = time.perf_counter()
+            rev_res = POAgent(llm, approver).revise_story(
+                POReviseStoryInput(
+                    demand=demand,
+                    current_story=story,
+                    impediments=all_impediments,
+                    tech_lead_analysis=tl_resolution.analysis,
+                    human_report=human_report,
+                    human_resolution=human_answer,
+                )
+            )
+            dt_rev = time.perf_counter() - t0_rev
+            account(rev_res)
+            if rev_res.status != Status.DONE or rev_res.output is None:
+                return fail(rev_res, f"01_po_revise_{rev_res.status.value}.json", "Product Owner (Revisão pós-impedimento)")
+
+            _save(imp_dir, f"01_refined_story_before_{imp_id}.json", story)
+            story = rev_res.output
+            art_story_rev = _save(out, "01_refined_story.json", story)
+            wf.artifacts.append(art_story_rev)
+            wf.steps.append(
+                StepExecutionRecord(
+                    agent="po",
+                    role="Product Owner (Revisão pós-impedimento)",
+                    status="done",
+                    summary=f"{imp_id} resolvido pelo humano; história revisada e ciclo reiniciado.",
+                    duration_seconds=dt_po_imp + dt_rev,
+                    input_tokens=po_imp_res.usage.input_tokens + rev_res.usage.input_tokens,
+                    output_tokens=po_imp_res.usage.output_tokens + rev_res.usage.output_tokens,
+                    artifact=art_story_rev,
+                )
+            )
+            _invalidate_downstream_checkpoints(out)
+            need_branch_reset = True
+            wf.po_tl_cycles += 1
+            restart_from_techlead = True
+            break
+
+        if not restart_from_techlead:
+            break
+
+    assert design is not None
+    assert branch_info is not None
     assert test_plan is not None
+    ac_by_id = {ac.id: ac for ac in story.acceptance_criteria}
 
-    if dev_err is not None:
-        return fail(dev_err, f"03_{dev_err.agent}_{dev_err.status.value}.json", "Engenheiro de Software")
-
-    # 4. Join → QA Tester (com loop de correção de bugs pelos Devs, máx. `max_qa_loops`)
+    # 4. Join → QA Tester (inicia SOMENTE após todas as branches de Dev mergeadas na branch da demanda)
     qa_report: QAReport | None = None
     qa_file = out / "05_qa_report.json"
     if resume and qa_file.exists():
@@ -498,57 +838,54 @@ def run_squad_workflow(
                 finalize_report()
                 return wf
 
-            # Loop QA → Dev: cria tarefa de bugfix e executa o DevAgent
+            # Loop QA → Dev: cria tarefa de bugfix em worktree/branch própria e faz merge na branch da demanda
             bug_task = _bugfix_task_from_bugs(qa_report.bugs, cycle, list(ac_by_id.keys()))
-            t0_fix = time.perf_counter()
-            fix_agent = DevAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, gitflow=gf)
-            fix_agent.config.name = f"dev-bugfix-{cycle}"
-            fix_res = fix_agent.run(
-                DevInput(
-                    demand_key=design.demand_key,
-                    task=bug_task,
-                    design_summary=design.summary,
-                    approach=design.approach,
-                    api_contract=design.api_contract,
-                    acceptance_criteria=story.acceptance_criteria,
-                    branch_name=branch_info.branch_name,
-                )
+            fix_exec = execute_dev_waves(
+                story=story,
+                design=design,
+                repo=repo,
+                llm=llm,
+                approver=approver,
+                branch_info=branch_info,
+                gitflow=gf,
+                out_dir=out,
+                tasks=[bug_task],
+                builder=builder,
+                run_build=run_build,
+                resume=False,
             )
-            dt_fix = time.perf_counter() - t0_fix
-            account(fix_res)
-            if fix_res.status != Status.DONE or fix_res.output is None:
-                wf.steps.append(
-                    StepExecutionRecord(
-                        agent=fix_agent.config.name,
-                        role=f"Engenheiro de Software (Bugfix {cycle})",
-                        status=fix_res.status.value,
-                        summary=f"Falha ao corrigir bugs do ciclo {cycle}.",
-                        duration_seconds=dt_fix,
-                        input_tokens=fix_res.usage.input_tokens,
-                        output_tokens=fix_res.usage.output_tokens,
-                        errors=fix_res.gaps or ([fix_res.feedback] if fix_res.feedback else []),
-                    )
+            wf.usage.input_tokens += fix_exec.usage.input_tokens
+            wf.usage.output_tokens += fix_exec.usage.output_tokens
+            wf.usage.cost_usd += fix_exec.usage.cost_usd
+            for a in fix_exec.artifacts:
+                if a not in wf.artifacts:
+                    wf.artifacts.append(a)
+            if fix_exec.error_result is not None or not fix_exec.outputs:
+                err_r = fix_exec.error_result or (
+                    fix_exec.impeded_results[0]
+                    if fix_exec.impeded_results
+                    else AgentResult(agent=f"dev-bugfix-{cycle}", status=Status.FAILED, gaps=["Falha ao corrigir bug"])
                 )
-                return fail(fix_res, f"03_{fix_agent.config.name}_{fix_res.status.value}.json", f"Engenheiro de Software (Bugfix {cycle})")
-            dev_outputs.append(fix_res.output)
-            art_fix = _save(out, f"03_{fix_agent.config.name}.json", fix_res.output)
-            wf.artifacts.append(art_fix)
+                wf.steps.extend(fix_exec.steps)
+                return fail(err_r, f"03_dev-bugfix-{cycle}_{err_r.status.value}.json", f"Engenheiro de Software (Bugfix {cycle})")
+
+            dev_outputs.extend(fix_exec.outputs)
             wf.steps.append(
                 StepExecutionRecord(
-                    agent=fix_agent.config.name,
+                    agent=f"dev-bugfix-{cycle}",
                     role=f"Engenheiro de Software (Bugfix {cycle})",
                     status="done",
-                    summary=f"Corrigidos {len(qa_report.bugs)} bug(s) apontados pelo QA ({len(fix_res.output.changes)} arquivo(s)).",
-                    duration_seconds=dt_fix,
-                    input_tokens=fix_res.usage.input_tokens,
-                    output_tokens=fix_res.usage.output_tokens,
-                    artifact=art_fix,
+                    summary=f"Corrigidos {len(qa_report.bugs)} bug(s) apontados pelo QA ({len(fix_exec.outputs[0].changes)} arquivo(s)).",
+                    duration_seconds=sum(s.duration_seconds for s in fix_exec.steps),
+                    input_tokens=fix_exec.usage.input_tokens,
+                    output_tokens=fix_exec.usage.output_tokens,
+                    artifact=fix_exec.artifacts[-1] if fix_exec.artifacts else None,
                 )
             )
 
     assert qa_report is not None
 
-    # 5. PO Aceite Final
+    # 5. PO Aceite Final (mantém gate humano de aprovação)
     acc_file = out / "06_po_acceptance.json"
     if resume and acc_file.exists():
         acceptance = POAcceptance.model_validate_json(acc_file.read_text(encoding="utf-8"))

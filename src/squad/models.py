@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 # ---------------- Demanda (entrada; pode vir do Jira) ----------------
@@ -160,18 +160,41 @@ class FileChange(BaseModel):
     content: str = Field(default="", description="Conteúdo completo e compilável do arquivo (vazio se delete)")
 
 
+# ---------------- Impedimentos & Escalonamento ----------------
+class ImpedimentReport(BaseModel):
+    origin_agent: str = ""
+    task_id: str = ""
+    category: Literal["business", "technical", "contract", "dependency"] = "business"
+    summary: str = Field(min_length=3)
+    details: str = Field(min_length=5)
+    blocking_questions: list[str] = []
+    affected_files: list[str] = []
+    affected_criteria: list[str] = []
+
+
 class DevOutput(BaseModel):
     task_id: str
     summary: str
-    changes: list[FileChange] = Field(min_length=1)
+    execution_status: Literal["completed", "impeded"] = "completed"
+    impediment: ImpedimentReport | None = None
+    changes: list[FileChange] = []
     tests_added_or_updated: list[str] = []
     commit_message: str = Field(
         default="",
         description="Mensagem de commit no padrão Conventional Commits (ex.: feat(CLI-25): [TASK-1] descrição curta)",
     )
     branch_name: str = ""
+    task_branch: str = ""
     commit_hash: str = ""
     notes: str = ""
+
+    @model_validator(mode="after")
+    def _validate_execution_status(self) -> "DevOutput":
+        if self.execution_status == "completed" and not self.changes:
+            raise ValueError("changes deve conter ao menos 1 arquivo quando execution_status == 'completed'")
+        if self.execution_status == "impeded" and self.impediment is None:
+            raise ValueError("impediment é obrigatório quando execution_status == 'impeded'")
+        return self
 
 
 # ---------------- QA Exploração (em paralelo ao Dev) ----------------
@@ -200,9 +223,19 @@ class TestPlan(BaseModel):
     __test__ = False
     demand_key: str
     exploration_summary: str
+    execution_status: Literal["completed", "impeded"] = "completed"
+    impediment: ImpedimentReport | None = None
     risks_identified: list[str] = []
-    scenarios: list[TestScenario] = Field(min_length=1)
+    scenarios: list[TestScenario] = []
     edge_cases: list[str] = []
+
+    @model_validator(mode="after")
+    def _validate_execution_status(self) -> "TestPlan":
+        if self.execution_status == "completed" and not self.scenarios:
+            raise ValueError("scenarios deve conter ao menos 1 cenário quando execution_status == 'completed'")
+        if self.execution_status == "impeded" and self.impediment is None:
+            raise ValueError("impediment é obrigatório quando execution_status == 'impeded'")
+        return self
 
 
 # ---------------- QA Execução de Testes (após os Devs) ----------------
@@ -264,3 +297,87 @@ class POAcceptance(BaseModel):
     criteria_evaluation: list[CriterionCheck] = Field(min_length=1)
     rejection_reasons: list[str] = []
     release_notes: str = ""
+
+
+# ---------------- Resolução de Impedimentos (Tech Lead → PO → Humano) ----------------
+class HumanImpedimentReport(BaseModel):
+    impediment_id: str = "IMP-1"
+    demand_key: str
+    title: str
+    origin_summary: str
+    technical_analysis: str = ""
+    business_impact: str
+    impediments: list[ImpedimentReport] = []
+    questions_for_human: list[str] = Field(min_length=1)
+    suggested_options: list[str] = []
+    affected_criteria: list[str] = []
+
+
+class TechLeadImpedimentInput(BaseModel):
+    demand_key: str
+    story: RefinedStory
+    design: TechDesign
+    impediments: list[ImpedimentReport] = Field(min_length=1)
+
+
+class TechLeadImpedimentResolution(BaseModel):
+    demand_key: str
+    outcome: Literal["resolved", "escalate_to_po"]
+    analysis: str
+    updated_design: TechDesign | None = None
+    tasks_to_rerun: list[str] = []
+    rerun_qa_explorer: bool = False
+    escalation_reason: str = ""
+    business_questions: list[str] = []
+
+    @model_validator(mode="after")
+    def _validate_outcome(self) -> "TechLeadImpedimentResolution":
+        if self.outcome == "resolved" and self.updated_design is None:
+            raise ValueError("updated_design é obrigatório quando outcome == 'resolved'")
+        if self.outcome == "escalate_to_po" and not (self.escalation_reason.strip() or self.business_questions):
+            raise ValueError("escalation_reason ou business_questions é obrigatório ao escalar ao PO")
+        return self
+
+
+class POImpedimentInput(BaseModel):
+    demand: Demand
+    story: RefinedStory
+    impediments: list[ImpedimentReport] = Field(min_length=1)
+    tech_lead_analysis: str = ""
+    business_questions: list[str] = []
+
+
+class POImpedimentResolution(BaseModel):
+    demand_key: str
+    outcome: Literal["resolved", "needs_human"]
+    analysis: str
+    revised_story: RefinedStory | None = None
+    human_report: HumanImpedimentReport | None = None
+
+    @model_validator(mode="after")
+    def _validate_outcome(self) -> "POImpedimentResolution":
+        if self.outcome == "resolved" and self.revised_story is None:
+            raise ValueError("revised_story é obrigatório quando outcome == 'resolved'")
+        if self.outcome == "needs_human" and self.human_report is None:
+            raise ValueError("human_report é obrigatório quando outcome == 'needs_human'")
+        return self
+
+
+class POReviseStoryInput(BaseModel):
+    demand: Demand
+    current_story: RefinedStory
+    impediments: list[ImpedimentReport] = []
+    tech_lead_analysis: str = ""
+    human_report: HumanImpedimentReport | None = None
+    human_resolution: str = Field(min_length=1)
+
+
+class PendingImpedimentState(BaseModel):
+    impediment_id: str = "IMP-1"
+    demand_key: str
+    cycle: int = 1
+    impediments: list[ImpedimentReport] = []
+    tech_lead_analysis: str = ""
+    human_report: HumanImpedimentReport
+    human_resolution: str = ""
+    resolved: bool = False

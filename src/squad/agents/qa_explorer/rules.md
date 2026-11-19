@@ -3,3 +3,4 @@
 - Garanta que cada critério de aceite (`AC-1`, `AC-2`...) seja referenciado em `covers_criteria` de pelo menos um cenário.
 - Inclua exemplos concretos de requisição HTTP em `request_example` (ex.: `GET /api/v1/clientes?email=ana@exemplo.com`).
 - Preserve `demand_key` exatamente igual ao da entrada.
+- Impedimentos na exploração: se identificar contradição, regra de negócio ausente ou lacuna contratual que impeça definir os cenários esperados sem adivinhar, **paralise a exploração** retornando `execution_status: "impeded"`, `scenarios: []` e preenchendo `impediment` (`category`, `summary`, `details`, `blocking_questions`, `affected_criteria`). Em condições normais, use `execution_status: "completed"`.

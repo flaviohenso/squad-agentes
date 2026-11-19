@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 from pydantic import BaseModel, ValidationError
 
@@ -30,22 +31,28 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         run_build: bool = True,
         context_chars: int = 40000,
         gitflow: GitFlowManager | None = None,
+        workdir: str | Path | None = None,
+        reindex_on_success: bool = True,
+        before_lock: threading.Lock | None = None,
         **kw,
     ):
         super().__init__(llm, approver, **kw)
-        self.repo = Path(repo).resolve()
+        self.meta_repo = Path(repo).resolve()
+        self.repo = Path(workdir).resolve() if workdir is not None else self.meta_repo
         self.builder = builder or BuildRunner()
         self.run_build = run_build
         self.context_chars = context_chars
-        self.gitflow = gitflow or GitFlowManager(self.repo)
+        self.reindex_on_success = reindex_on_success
+        self.before_lock = before_lock
+        self.gitflow = gitflow or GitFlowManager(self.repo, init_if_missing=(self.repo == self.meta_repo))
 
     def gather_context(self, data: BaseModel) -> str:
         inp: DevInput = data  # type: ignore[assignment]
-        if not db_path_for(self.repo).exists():
-            index_repo(self.repo)
+        if not db_path_for(self.meta_repo).exists():
+            index_repo(self.meta_repo)
         parts = [
-            "### Perfil do projeto\n" + build_profile(self.repo).strip(),
-            "### Mapa do repositório\n" + build_repo_map(self.repo, max_chars=3000),
+            "### Perfil do projeto\n" + build_profile(self.meta_repo).strip(),
+            "### Mapa do repositório\n" + build_repo_map(self.meta_repo, max_chars=3000),
         ]
         hint_set = {h.lstrip("./") for h in inp.task.files_hint if h.lstrip("./")}
         files = self._resolve_relevant_files(inp)
@@ -77,7 +84,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         for hint in inp.task.files_hint:
             add(hint)
 
-        store = Store(db_path_for(self.repo))
+        store = Store(db_path_for(self.meta_repo))
         try:
             query = f"{inp.task.title} {inp.task.description}"
             for row in store.search(query, k=8):
@@ -93,11 +100,28 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
             store.close()
         return seen[:10]
 
+    def _save_before_snapshot(self, demand_key: str, snap: dict[str, bytes | None]) -> None:
+        before_root = self.meta_repo / ".squad" / "demands" / demand_key / "before"
+
+        def _write() -> None:
+            for rel, raw in snap.items():
+                b_file = before_root / rel
+                if raw is not None and not b_file.exists():
+                    b_file.parent.mkdir(parents=True, exist_ok=True)
+                    b_file.write_bytes(raw)
+
+        if self.before_lock is not None:
+            with self.before_lock:
+                _write()
+        else:
+            _write()
+
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         inp_model: DevInput = data  # type: ignore[assignment]
         errors: list[str] = []
         base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
         prompt = base_prompt
+        in_worktree = self.repo != self.meta_repo
         for _ in range(self.config.max_retries + 1):
             try:
                 resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
@@ -110,11 +134,24 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
                 continue
 
+            if out.execution_status == "impeded":
+                if out.impediment is not None:
+                    updates = {}
+                    if not out.impediment.origin_agent:
+                        updates["origin_agent"] = self.config.name
+                    if not out.impediment.task_id:
+                        updates["task_id"] = inp_model.task.id
+                    if updates:
+                        out.impediment = out.impediment.model_copy(update=updates)
+                return out, []
+
+            current_wt_branch = self.gitflow.current_branch() if in_worktree else ""
             if not self.run_build:
                 out.commit_message = format_conventional_commit(
                     inp_model.demand_key, inp_model.task.id, out.summary, out.commit_message
                 )
-                out.branch_name = inp_model.branch_name or self.gitflow.current_branch()
+                out.task_branch = current_wt_branch
+                out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
                 return out, []
 
             paths = [ch.path for ch in out.changes]
@@ -130,24 +167,22 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
 
             build = self.builder.run(self.repo)
             if build.ok:
-                before_root = self.repo / ".squad" / "demands" / inp_model.demand_key / "before"
-                for rel, raw in snap.items():
-                    b_file = before_root / rel
-                    if raw is not None and not b_file.exists():
-                        b_file.parent.mkdir(parents=True, exist_ok=True)
-                        b_file.write_bytes(raw)
-                index_repo(self.repo)
+                self._save_before_snapshot(inp_model.demand_key, snap)
+                if self.reindex_on_success:
+                    index_repo(self.meta_repo)
+                commit_branch = current_wt_branch if in_worktree else inp_model.branch_name
                 commit_msg, commit_hash = self.gitflow.commit_task_changes(
                     demand_key=inp_model.demand_key,
                     task_id=inp_model.task.id,
                     task_title=inp_model.task.title,
                     changes=out.changes,
                     raw_commit_message=out.commit_message,
-                    branch_name=inp_model.branch_name,
+                    branch_name=commit_branch,
                 )
                 out.commit_message = commit_msg
                 out.commit_hash = commit_hash
-                out.branch_name = inp_model.branch_name or self.gitflow.current_branch()
+                out.task_branch = current_wt_branch
+                out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
                 return out, []
 
             restore_snapshot(self.repo, snap)

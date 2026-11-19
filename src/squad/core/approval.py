@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from squad.models import HumanImpedimentReport
+
 
 class Decision(str, Enum):
     APPROVE = "approve"
@@ -36,13 +38,23 @@ class Approver(ABC):
         """Pergunta ao humano se o repositório utiliza Git Flow ou Trunk-Based quando a branch develop não existe."""
         return "gitflow"
 
+    def resolve_impediment(self, report: HumanImpedimentReport) -> str | None:
+        """Apresenta o relatório detalhado de impedimento ao humano e aguarda solução (None = pausar)."""
+        return None
+
 
 class AutoApprover(Approver):
     """Aprova tudo. Apenas para testes/CI — nunca como padrão."""
 
-    def __init__(self, default_git_strategy: Literal["gitflow", "trunk-based"] = "gitflow"):
+    def __init__(
+        self,
+        default_git_strategy: Literal["gitflow", "trunk-based"] = "gitflow",
+        impediment_answers: list[str] | None = None,
+    ):
         self.default_git_strategy: Literal["gitflow", "trunk-based"] = default_git_strategy
         self.git_strategy_asked_count: int = 0
+        self.impediment_answers: list[str] = list(impediment_answers or [])
+        self.impediment_reports_received: list[HumanImpedimentReport] = []
 
     def request(self, presentation: Presentation) -> ApprovalResult:
         return ApprovalResult(decision=Decision.APPROVE)
@@ -50,6 +62,12 @@ class AutoApprover(Approver):
     def ask_git_strategy(self, repo_name: str, main_branch: str = "main") -> Literal["gitflow", "trunk-based"]:
         self.git_strategy_asked_count += 1
         return self.default_git_strategy
+
+    def resolve_impediment(self, report: HumanImpedimentReport) -> str | None:
+        self.impediment_reports_received.append(report)
+        if self.impediment_answers:
+            return self.impediment_answers.pop(0)
+        return None
 
 
 class CLIApprover(Approver):
@@ -87,3 +105,30 @@ class CLIApprover(Approver):
                 return "gitflow"
             if ans in ("t", "trunk", "trunk-based", "trunkbased", "trackbased", "track-based"):
                 return "trunk-based"
+
+    def resolve_impediment(self, report: HumanImpedimentReport) -> str | None:
+        import typer
+
+        typer.secho(
+            f"\n=== RELATÓRIO DE IMPEDIMENTO PARA RESOLUÇÃO HUMANA · {report.demand_key} ({report.impediment_id}) ===",
+            bold=True,
+        )
+        typer.echo(f"Título: {report.title}")
+        typer.echo(f"Origem: {report.origin_summary}")
+        if report.technical_analysis:
+            typer.echo(f"Análise do Tech Lead: {report.technical_analysis}")
+        typer.echo(f"Impacto de Negócio: {report.business_impact}")
+        if report.affected_criteria:
+            typer.echo("Critérios afetados: " + ", ".join(report.affected_criteria))
+        if report.suggested_options:
+            typer.echo("Opções sugeridas:")
+            for i, opt in enumerate(report.suggested_options, 1):
+                typer.echo(f"  {i}. {opt}")
+        typer.echo("Perguntas para resolução:")
+        for i, q in enumerate(report.questions_for_human, 1):
+            typer.echo(f"  {i}. {q}")
+        typer.echo("Informe a solução de negócio/decisão abaixo (ou digite 'pausar' para responder depois via `squad resolve`).")
+        ans = typer.prompt("Solução humana (ou 'pausar')", default="pausar").strip()
+        if not ans or ans.lower() in ("p", "pausar", "pause", "sair"):
+            return None
+        return ans

@@ -43,9 +43,13 @@ class Store:
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(self.db_path)
+        self.db = sqlite3.connect(self.db_path, timeout=30.0)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        has_schema = self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='files'"
+        ).fetchone()
+        if not has_schema:
+            self.db.executescript(SCHEMA)
 
     def close(self) -> None:
         self.db.close()

@@ -8,6 +8,8 @@ from typing import ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from squad.models import ImpedimentReport
+
 from .approval import Approver, Decision, Presentation
 from .config import AgentConfig, load_agent_config
 from .llm import LLMError, LLMProvider, LLMResponse, extract_json
@@ -19,6 +21,7 @@ TOut = TypeVar("TOut", bound=BaseModel)
 class Status(str, Enum):
     DONE = "done"
     BLOCKED = "blocked"  # entrada não atende a Definition of Ready
+    IMPEDED = "impeded"  # impedimento identificado durante a execução/implementação
     REJECTED = "rejected"  # humano não aprovou o início
     FAILED = "failed"  # saída inválida / erro de LLM
 
@@ -38,7 +41,8 @@ class AgentResult(BaseModel, Generic[TOut]):
     agent: str
     status: Status
     output: TOut | None = None
-    gaps: list[str] = []  # lacunas (BLOCKED) ou erros (FAILED)
+    impediment: ImpedimentReport | None = None
+    gaps: list[str] = []  # lacunas (BLOCKED), impedimentos (IMPEDED) ou erros (FAILED)
     feedback: str = ""
     usage: Usage = Usage()
 
@@ -121,6 +125,37 @@ class BaseAgent(Generic[TIn, TOut]):
                             understanding=p.get("understanding", ""), plan=p.get("plan", []),
                             deliverables=p.get("deliverables", []))
 
+    def run_structured_task(
+        self,
+        input_data: BaseModel,
+        output_model: type[BaseModel],
+        instruction: str,
+        usage: Usage,
+        extra_context: str = "",
+    ) -> tuple[BaseModel | None, list[str]]:
+        """Executa uma tarefa JSON tipada auxiliar reutilizando retries e validação Pydantic."""
+        errors: list[str] = []
+        schema = json.dumps(output_model.model_json_schema(), ensure_ascii=False)
+        ctx = f"\n\n## Contexto do repositório (RAG)\n{extra_context}" if extra_context else ""
+        base_prompt = (
+            f"## Tarefa\n{instruction}\n\n"
+            f"## Entrada\n{input_data.model_dump_json(indent=2)}{ctx}\n\n"
+            f"Produza a resposta como JSON válido conforme este JSON Schema:\n{schema}"
+        )
+        prompt = base_prompt
+        sys_prompt = self.system_prompt(input_data)
+        for _ in range(self.config.max_retries + 1):
+            try:
+                resp = self.llm.complete(prompt, system=sys_prompt, model=self.config.model)
+                usage.add(resp)
+                return output_model.model_validate(extract_json(resp.text)), []
+            except (ValidationError, LLMError) as e:
+                err_msg = str(e)[:800]
+                if err_msg not in errors:
+                    errors.append(err_msg)
+                prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+        return None, errors
+
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         errors: list[str] = []
         base_prompt = self.build_task_prompt(data, feedback)
@@ -161,4 +196,20 @@ class BaseAgent(Generic[TIn, TOut]):
             return AgentResult(agent=name, status=Status.FAILED, gaps=[str(e)], usage=usage)
         if output is None:
             return AgentResult(agent=name, status=Status.FAILED, gaps=errors, usage=usage)
+        if getattr(output, "execution_status", "completed") == "impeded":
+            imp = getattr(output, "impediment", None)
+            if imp is not None and not imp.origin_agent:
+                imp = imp.model_copy(update={"origin_agent": name})
+                if hasattr(output, "impediment"):
+                    output = output.model_copy(update={"impediment": imp})
+            imp_gaps = [f"[{imp.category}] {imp.summary}"] + list(imp.blocking_questions) if imp else [getattr(output, "summary", "Impedimento identificado.")]
+            return AgentResult(
+                agent=name,
+                status=Status.IMPEDED,
+                output=output,
+                impediment=imp,
+                gaps=imp_gaps,
+                feedback=feedback,
+                usage=usage,
+            )
         return AgentResult(agent=name, status=Status.DONE, output=output, feedback=feedback, usage=usage)

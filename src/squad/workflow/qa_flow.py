@@ -110,7 +110,7 @@ def run_qa_and_acceptance(
         dev_outputs = [
             DevOutput.model_validate_json(p.read_text(encoding="utf-8"))
             for p in sorted(out.glob("03_dev-task-*.json"))
-            if not p.name.endswith(("_blocked.json", "_failed.json", "_rejected.json"))
+            if not p.name.endswith(("_blocked.json", "_failed.json", "_rejected.json", "_impeded.json"))
         ]
 
     tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build)

@@ -191,11 +191,30 @@ def test_orchestrator_trunk_based_and_pr_url_in_report(tmp_path: Path):
     from squad.workflow.report import format_terminal_summary
 
     class FakeLLM(LLMProvider):
-        def __init__(self, *responses: str):
-            self.responses = list(responses)
+        def __init__(self, responses_by_role: dict[str, str]):
+            self.responses_by_role = responses_by_role
 
         def complete(self, prompt: str, *, system: str | None = None, model: str | None = None) -> LLMResponse:
-            return LLMResponse(text=self.responses.pop(0), input_tokens=100, output_tokens=40)
+            sys_txt = system or ""
+            if "verificador de readiness" in sys_txt:
+                txt = self.responses_by_role["ready"]
+            elif "Apresente-se ao time:" in prompt:
+                txt = self.responses_by_role["present"]
+            elif "agente 'po-refiner'" in sys_txt:
+                txt = self.responses_by_role["po"]
+            elif "agente 'tech-lead'" in sys_txt:
+                txt = self.responses_by_role["tl"]
+            elif "agente 'qa-explorer'" in sys_txt:
+                txt = self.responses_by_role["qa_exp"]
+            elif "agente 'dev-" in sys_txt:
+                txt = self.responses_by_role["dev"]
+            elif "agente 'qa-tester'" in sys_txt:
+                txt = self.responses_by_role["qa_test"]
+            elif "agente 'po-acceptor'" in sys_txt:
+                txt = self.responses_by_role["po_acc"]
+            else:
+                raise AssertionError(f"Chamada inesperada de LLM: {sys_txt[:100]}")
+            return LLMResponse(text=txt, input_tokens=100, output_tokens=40)
 
     class OkBuilder(BuildRunner):
         def run(self, repo: Path) -> BuildResult:
@@ -259,12 +278,16 @@ def test_orchestrator_trunk_based_and_pr_url_in_report(tmp_path: Path):
     })
 
     llm = FakeLLM(
-        ready, present, story_json,
-        ready, present, design_json,
-        ready, present, plan_json,
-        ready, present, dev_json,
-        ready, present, qa_json,
-        ready, present, po_acc_json,
+        {
+            "ready": ready,
+            "present": present,
+            "po": story_json,
+            "tl": design_json,
+            "qa_exp": plan_json,
+            "dev": dev_json,
+            "qa_test": qa_json,
+            "po_acc": po_acc_json,
+        }
     )
     approver = AutoApprover(default_git_strategy="trunk-based")
     demand = Demand(key="CLI-30", title="Busca rapida de cliente", description="Permitir busca rapida de clientes na API.")

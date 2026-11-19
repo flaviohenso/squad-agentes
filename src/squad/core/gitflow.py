@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import unicodedata
 from pathlib import Path
 from typing import Literal
@@ -80,6 +81,7 @@ class GitFlowManager:
     def __init__(self, repo: str | Path, init_if_missing: bool = True):
         self.repo = Path(repo).resolve()
         self.init_if_missing = init_if_missing
+        self._lock = threading.RLock()
 
     def is_git_repo(self) -> bool:
         """Retorna True se o repositório da API possuir `.git` próprio."""
@@ -314,6 +316,124 @@ class GitFlowManager:
         rev = self._run_git(["rev-parse", "--short", "HEAD"], check=False)
         commit_hash = rev.stdout.strip() if rev.returncode == 0 else ""
         return commit_msg, commit_hash
+
+    @staticmethod
+    def compute_task_branch_name(demand_key: str, task_id: str) -> str:
+        """Retorna o nome da branch isolada da tarefa baseada na demanda (ex.: task/CLI-28/t1)."""
+        return f"task/{demand_key}/{slugify_branch_part(task_id, max_len=30)}"
+
+    def worktree_path_for(self, demand_key: str, task_id: str) -> Path:
+        return self.repo / ".squad" / "worktrees" / demand_key / slugify_branch_part(task_id, max_len=30)
+
+    def _remove_worktree_unlocked(self, wt_path: Path) -> None:
+        if wt_path.exists():
+            self._run_git(["worktree", "remove", "--force", str(wt_path)], check=False)
+            if wt_path.exists():
+                shutil.rmtree(wt_path, ignore_errors=True)
+        if wt_path.parent.exists() and not any(wt_path.parent.iterdir()):
+            wt_path.parent.rmdir()
+        self._run_git(["worktree", "prune"], check=False)
+
+    def create_task_worktree(self, demand_key: str, task_id: str, demand_branch: str) -> tuple[Path, str]:
+        """Cria uma git worktree e branch da tarefa baseadas na branch principal da demanda."""
+        task_branch = self.compute_task_branch_name(demand_key, task_id)
+        wt_path = self.worktree_path_for(demand_key, task_id)
+        with self._lock:
+            ensure_squad_gitignore(self.repo)
+            self._remove_worktree_unlocked(wt_path)
+            wt_path.parent.mkdir(parents=True, exist_ok=True)
+            if self.is_git_repo():
+                base_ref = demand_branch if (demand_branch and self.branch_exists(demand_branch)) else "HEAD"
+                res = self._run_git(
+                    ["worktree", "add", "-B", task_branch, str(wt_path), base_ref],
+                    check=False,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError(f"Falha ao criar worktree '{wt_path}' para '{task_branch}': {res.stderr or res.stdout}")
+            else:
+                shutil.copytree(self.repo, wt_path, ignore=shutil.ignore_patterns("target", ".squad", ".git"))
+        return wt_path, task_branch
+
+    def merge_task_branch(
+        self,
+        demand_branch: str,
+        task_branch: str,
+        demand_key: str,
+        task_id: str,
+        delete_task_branch: bool = True,
+    ) -> tuple[bool, str]:
+        """Faz merge da branch da tarefa para a branch principal da demanda e remove a worktree/branch da tarefa."""
+        wt_path = self.worktree_path_for(demand_key, task_id)
+        with self._lock:
+            if not self.is_git_repo():
+                self._remove_worktree_unlocked(wt_path)
+                return True, ""
+            self._ensure_git_identity()
+            if demand_branch and self.current_branch() != demand_branch:
+                co = self._run_git(["checkout", demand_branch], check=False)
+                if co.returncode != 0:
+                    self._remove_worktree_unlocked(wt_path)
+                    return False, (co.stderr or co.stdout).strip()
+
+            merge_msg = f"merge({demand_key}): integrar [{task_id}] em {demand_branch}"
+            res = self._run_git(["merge", "--no-ff", "--no-edit", task_branch, "-m", merge_msg], check=False)
+            self._remove_worktree_unlocked(wt_path)
+
+            if res.returncode != 0:
+                conflict_detail = (res.stderr or res.stdout).strip()
+                self._run_git(["merge", "--abort"], check=False)
+                if delete_task_branch and self.branch_exists(task_branch):
+                    self._run_git(["branch", "-D", task_branch], check=False)
+                return False, conflict_detail
+
+            if delete_task_branch and self.branch_exists(task_branch):
+                del_res = self._run_git(["branch", "-d", task_branch], check=False)
+                if del_res.returncode != 0:
+                    self._run_git(["branch", "-D", task_branch], check=False)
+
+            rev = self._run_git(["rev-parse", "--short", "HEAD"], check=False)
+            return True, (rev.stdout.strip() if rev.returncode == 0 else "")
+
+    def cleanup_task_worktree(self, demand_key: str, task_id: str, delete_branch: bool = True) -> None:
+        """Remove worktree (e opcionalmente a branch) de uma tarefa sem mergear."""
+        wt_path = self.worktree_path_for(demand_key, task_id)
+        task_branch = self.compute_task_branch_name(demand_key, task_id)
+        with self._lock:
+            if self.is_git_repo():
+                self._remove_worktree_unlocked(wt_path)
+                if delete_branch and self.branch_exists(task_branch):
+                    self._run_git(["branch", "-D", task_branch], check=False)
+            elif wt_path.exists():
+                shutil.rmtree(wt_path, ignore_errors=True)
+
+    def cleanup_demand_worktrees(self, demand_key: str, delete_branches: bool = True) -> None:
+        """Remove todas as worktrees e branches temporárias `task/<demand_key>/*`."""
+        wt_root = self.repo / ".squad" / "worktrees" / demand_key
+        with self._lock:
+            if wt_root.exists():
+                for child in list(wt_root.iterdir()):
+                    if self.is_git_repo():
+                        self._remove_worktree_unlocked(child)
+                    else:
+                        shutil.rmtree(child, ignore_errors=True)
+                shutil.rmtree(wt_root, ignore_errors=True)
+            if self.is_git_repo():
+                self._run_git(["worktree", "prune"], check=False)
+                if delete_branches:
+                    refs = self._run_git(["for-each-ref", "--format=%(refname:short)", f"refs/heads/task/{demand_key}/"], check=False)
+                    for b in (refs.stdout or "").splitlines():
+                        b = b.strip()
+                        if b:
+                            self._run_git(["branch", "-D", b], check=False)
+
+    def reset_demand_branch(self, demand_key: str, demand_branch: str, base_branch: str) -> None:
+        """Limpa worktrees/branches de tarefa e reinicia a branch principal da demanda a partir da base (develop/main)."""
+        with self._lock:
+            self.cleanup_demand_worktrees(demand_key, delete_branches=True)
+            if not self.is_git_repo() or not demand_branch:
+                return
+            target_base = base_branch if (base_branch and self.branch_exists(base_branch)) else self.detect_main_branch()
+            self._run_git(["checkout", "-B", demand_branch, target_base], check=False)
 
     def is_commit_in_current_branch(self, commit_hash: str) -> bool:
         """Verifica se `commit_hash` existe e é ancestral do HEAD atual."""
