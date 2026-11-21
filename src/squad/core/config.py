@@ -81,13 +81,14 @@ def parse_skill_file(path: Path) -> Skill:
     if text.startswith("---"):
         _, fm, body = text.split("---", 2)
         meta = _load_frontmatter(fm)
-    mode = meta.get("mode") or ("always" if meta.get("always") else "index")
+    triggers = list(meta.get("triggers", []) or [])
+    mode = meta.get("mode") or ("always" if meta.get("always") else ("trigger" if triggers else "index"))
     default_name = path.parent.name if path.name == "SKILL.md" else path.stem
     return Skill(
         name=str(meta.get("name", default_name)),
         description=str(meta.get("description", "")).strip(),
         mode=mode,
-        triggers=list(meta.get("triggers", []) or []),
+        triggers=triggers,
         body=body.strip(),
         source=str(path),
     )

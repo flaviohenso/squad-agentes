@@ -1,0 +1,21 @@
+{
+  "key": "CLI-29",
+  "title": "Endpoint para inativação em lote de clientes",
+  "description": "Como consumidor administrativo da API de clientes (clientes-api), preciso de um endpoint dedicado PATCH /api/v1/clientes/inativar-lote no ClienteController para inativar múltiplos clientes em uma única chamada através do ClienteService e ClienteRepository, evitando dezenas de requisições individuais em rotinas de higienização cadastral.\n\nRegras de negócio e escopo:\n- Recebe JSON {\"ids\": [1, 2, 3]} via novo record DTO `InativarClientesLoteRequest` com validações Bean Validation (`@NotEmpty`, `@Size(max = 100)` e itens `@NotNull`).\n- Desduplicar IDs repetidos antes do processamento.\n- Operação atômica (`@Transactional`): se qualquer ID informado não existir na base, nenhum cliente deve ser alterado e a API deve retornar HTTP 404 Not Found no formato ProblemDetail (via `ClienteNaoEncontradoException`).\n- Idempotência: clientes que já estejam com `ativo=false` devem permanecer inativos normalmente sem gerar erro.\n- Em caso de sucesso, retorna HTTP 200 OK com o novo record DTO `InativarClientesLoteResponse(int totalProcessados, List<Long> idsInativados)` contendo o total de IDs únicos processados e todos os IDs únicos processados no lote (acompanhando `totalProcessados`, inclusive clientes que já estavam com `ativo=false`).\n\nFora de escopo e requisitos não funcionais:\n- Não alterar schema de banco/Flyway nem alterar o comportamento dos endpoints individuais existentes (`DELETE /api/v1/clientes/{id}` e `PATCH /api/v1/clientes/{id}/reativar`).\n- Manter o padrão aberto atual da API, sem autenticação adicional ou processamento assíncrono em fila nesta demanda.\n- Não há SLA específico de tempo de resposta nem requisito adicional de auditoria ou LGPD para esta operação em lote além do comportamento padrão da aplicação.",
+  "issue_type": "Story",
+  "priority": "Medium",
+  "reporter": "Time de Produto",
+  "labels": [
+    "clientes",
+    "api",
+    "clientes-api",
+    "lote"
+  ],
+  "acceptance_criteria": [
+    "PATCH /api/v1/clientes/inativar-lote com lista válida de IDs existentes deve inativar todos (ativo=false) e retornar HTTP 200 OK com InativarClientesLoteResponse contendo totalProcessados e idsInativados.",
+    "PATCH /api/v1/clientes/inativar-lote incluindo clientes que já estavam inativos deve manter ativo=false de forma idempotente e retornar HTTP 200 OK.",
+    "PATCH /api/v1/clientes/inativar-lote contendo ao menos um ID inexistente deve abortar a operação atomicamente (sem inativar os demais) e retornar HTTP 404 Not Found em ProblemDetail.",
+    "PATCH /api/v1/clientes/inativar-lote com payload inválido (lista ausente, vazia, com item nulo ou com mais de 100 IDs) deve retornar HTTP 400 Bad Request.",
+    "PATCH /api/v1/clientes/inativar-lote com IDs duplicados no mesmo payload deve desduplicar e processar cada cliente uma única vez, retornando HTTP 200 OK."
+  ]
+}

@@ -85,6 +85,7 @@ Agentes/
 │   ├── bug-report/
 │   ├── impact-analysis/
 │   ├── java-design-patterns-reviewer/
+│   ├── java-modern-concurrency/
 │   ├── spring-boot-4-dev/
 │   └── user-story-writing/
 ├── src/squad/

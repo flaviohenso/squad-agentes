@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from squad.agents.dev.agent import DevAgent
 from squad.agents.po.agent import POAgent
 from squad.agents.techlead.agent import TechLeadAgent
 from squad.cli.main import app
@@ -14,7 +15,7 @@ from squad.core.agent import Status
 from squad.core.approval import AutoApprover
 from squad.core.config import list_library_skills, load_agent_config, parse_skill_file
 from squad.core.llm import LLMProvider, LLMResponse
-from squad.models import Demand, RefinedStory, TechLeadInput
+from squad.models import Demand, DevInput, DevTask, RefinedStory, TechLeadInput
 from squad.workflow.refinement import run_refinement
 
 from conftest import create_sample_java_repo
@@ -53,7 +54,12 @@ def repo(tmp_path):
 # ---------- skills ----------
 def test_library_has_imported_and_authored_skills():
     names = {s.name for s in list_library_skills()}
-    assert {"api-design-and-code-reviewer", "java-design-patterns-reviewer", "acceptance-criteria"} <= names
+    assert {
+        "api-design-and-code-reviewer",
+        "java-design-patterns-reviewer",
+        "java-modern-concurrency",
+        "acceptance-criteria",
+    } <= names
 
 
 def test_frontmatter_tolerates_colon_in_description(tmp_path):
@@ -63,16 +69,69 @@ def test_frontmatter_tolerates_colon_in_description(tmp_path):
     assert s.name == "x" and s.description == "Faz isso: e aquilo" and s.body == "corpo"
 
 
+def test_frontmatter_with_triggers_defaults_to_trigger_mode(tmp_path):
+    f = tmp_path / "SKILL.md"
+    f.write_text("---\nname: conc\ndescription: Concurrency\ntriggers:\n  - loom\n---\ncorpo")
+    s = parse_skill_file(f)
+    assert s.mode == "trigger" and s.triggers == ["loom"]
+
+
 def test_skill_modes_always_trigger_index():
     cfg = load_agent_config(TechLeadAgent.agent_dir)
     modes = {s.name: s.mode for s in cfg.skills}
-    assert modes["api-design-and-code-reviewer"] == "always" and modes["java-design-patterns-reviewer"] == "trigger"
+    assert modes["api-design-and-code-reviewer"] == "always"
+    assert modes["java-design-patterns-reviewer"] == "trigger"
+    assert modes["java-modern-concurrency"] == "trigger"
     agent = TechLeadAgent(FakeLLM(), AutoApprover(), repo=".")
     story = RefinedStory.model_validate(STORY)
     plain = agent.system_prompt(TechLeadInput(story=story))
     assert "Perspectiva do Consumidor" in plain and "Review Criteria" not in plain
+    assert "java-modern-concurrency:" in plain and "Antipatterns Críticos" not in plain
     story.summary = "Aplicar padrão strategy no cálculo"
     assert "Review Criteria" in agent.system_prompt(TechLeadInput(story=story))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Usar Virtual Threads para chamadas externas",
+        "Evitar pinning em blocos synchronized",
+        "Processar agregação com concorrência estruturada e semáforo",
+        "Orquestrar fan-out I/O-bound com StructuredTaskScope",
+    ],
+)
+def test_techlead_and_dev_activate_java_modern_concurrency_on_triggers(repo, text):
+    tl_cfg = load_agent_config(TechLeadAgent.agent_dir)
+    dev_cfg = load_agent_config(DevAgent.agent_dir)
+    assert {s.name: s.mode for s in tl_cfg.skills}["java-modern-concurrency"] == "trigger"
+    assert {s.name: s.mode for s in dev_cfg.skills}["java-modern-concurrency"] == "trigger"
+
+    tl = TechLeadAgent(FakeLLM(), AutoApprover(), repo=repo)
+    dev = DevAgent(FakeLLM(), AutoApprover(), repo=repo, run_build=False)
+
+    plain_dev = dev.system_prompt(
+        DevInput(
+            demand_key="CLI-1",
+            task=DevTask(id="TASK-1", title="Criar DTO", description="Criar record de resposta", parallelizable=True),
+            design_summary="Filtro por e-mail",
+            approach="Endpoint REST simples",
+        )
+    )
+    assert "java-modern-concurrency:" in plain_dev and "Antipatterns Críticos" not in plain_dev
+
+    story = RefinedStory.model_validate({**STORY, "summary": text})
+    tl_prompt = tl.system_prompt(TechLeadInput(story=story))
+    assert "### java-modern-concurrency" in tl_prompt and "Antipatterns Críticos" in tl_prompt
+
+    dev_prompt = dev.system_prompt(
+        DevInput(
+            demand_key="CLI-1",
+            task=DevTask(id="TASK-1", title="Implementar integração", description=text),
+            design_summary="Integração externa",
+            approach=text,
+        )
+    )
+    assert "### java-modern-concurrency" in dev_prompt and "Antipatterns Críticos" in dev_prompt
 
 
 def test_cli_skills_import_new_and_list(tmp_path, monkeypatch):

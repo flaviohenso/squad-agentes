@@ -13,6 +13,41 @@ skills:
   - name: java-design-patterns-reviewer
     mode: trigger
     triggers: [padrão, pattern, strategy, factory, refator, acoplamento, refactor]
+  - name: java-modern-concurrency
+    mode: trigger
+    triggers:
+      - concurrency
+      - concorrên
+      - concorren
+      - threads
+      - thread
+      - virtual threads
+      - loom
+      - java 21
+      - thread pool
+      - completablefuture
+      - structured concurrency
+      - structuredtaskscope
+      - scoped value
+      - scopedvalue
+      - pinning
+      - synchronized
+      - reentrantlock
+      - semaphore
+      - semáforo
+      - semaforo
+      - executor
+      - forkjoin
+      - paralelismo
+      - assíncron
+      - assincron
+      - async
+      - fan-out
+      - fan-in
+      - i/o-bound
+      - io-bound
+      - cpu-bound
+      - bloqueante
 readiness_checklist:
   - A tarefa possui objetivo técnico e descrição claros
   - Há contexto suficiente do desenho técnico ou arquivos-alvo para implementar sem adivinhar regras de negócio

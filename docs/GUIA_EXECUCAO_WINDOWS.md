@@ -1,298 +1,300 @@
-# Guia Completo de Implantação e Execução da Squad Multi-Agente no Windows (Com Claude Code e Zero-Admin)
+# Guia Completo de Implantação e Execução no Windows (Sem Permissão de Administrador)
 
-Este documento descreve, passo a passo e em nível de detalhe operacional, tudo o que você precisa fazer para instalar, configurar e operar a **Squad Multi-Agente (`squad`)** em uma máquina **Windows 10 / Windows 11** corporativa:
-- Utilizando o **Claude Code (`claude`)** (ou Antigravity `agy`) como motor de LLM;
-- **Sem necessitar de permissão de Administrador** no Windows (instalação 100% em escopo de usuário `C:\Users\<SeuUsuario>\`);
-- Operando sobre múltiplos repositórios de APIs em **Java 21 + Spring Boot 4**.
+Este guia descreve, passo a passo, como instalar, configurar e operar o **`squad`** (Squad Multi-Agente para APIs Java 21 / Spring Boot 4) em uma máquina **Windows 10 / Windows 11** corporativa:
+
+- **100% sem permissão de Administrador** (toda a instalação, ferramentas portáteis, pacotes Python e variáveis de ambiente ficam no perfil do usuário `C:\Users\<SeuUsuario>\`);
+- Compatível com **Claude Code (`claude`)** (recomendado no Windows por não ter limite de 32 KB de linha de comando) e **Antigravity CLI (`agy`)**;
+- Operando sobre um ou vários repositórios Java/Maven locais.
 
 ---
 
 ## Sumário
 
-1. [Arquitetura de Execução no Windows (Claude Code + Zero-Admin)](#1-arquitetura-de-execução-no-windows-claude-code--zero-admin)
-2. [Como o `squad` Funciona sem Permissão de Administrador no Windows](#2-como-o-squad-funciona-sem-permissão-de-administrador-no-windows)
-3. [Passo 1 — Preparação do Ambiente Windows (100% Sem Admin)](#3-passo-1--preparação-do-ambiente-windows-100-sem-admin)
-4. [Passo 2 — Transferindo e Instalando o Agente `squad` no Windows](#4-passo-2--transferindo-e-instalando-o-agente-squad-no-windows)
-5. [Passo 3 — Cadastrando Seus Repositórios Java 21 / Spring Boot 4 (`squad workspace`)](#5-passo-3--cadastrando-seus-repositórios-java-21--spring-boot-4-squad-workspace)
-6. [Passo 4 — Executando Demandas com o Claude Code no Windows](#6-passo-4--executando-demandas-com-o-claude-code-no-windows)
-7. [Passo 5 — Relatório de Entrega (`RELATORIO_ENTREGA.md`) e Auditoria](#7-passo-5--relatório-de-entrega-relatorio_entregamd-e-auditoria)
-8. [Configurações Corporativas (Nexus, Docker/Testcontainers, Gitignore)](#8-configurações-corporativas-nexus-dockertestcontainers-gitignore)
-9. [Troubleshooting (Solução de Problemas Comuns no Windows)](#9-troubleshooting-solução-de-problemas-comuns-no-windows)
+1. [Por que funciona sem Administrador](#1-por-que-funciona-sem-administrador)
+2. [Escolha do Provedor de LLM (`claude` vs `agy`)](#2-escolha-do-provedor-de-llm-claude-vs-agy)
+3. [Passo 1 — Preparar o Ambiente Windows (Zero-Admin)](#3-passo-1--preparar-o-ambiente-windows-zero-admin)
+4. [Passo 2 — Instalar o Projeto `squad` no Windows](#4-passo-2--instalar-o-projeto-squad-no-windows)
+5. [Passo 3 — Cadastrar Seus Repositórios Java (`squad workspace`)](#5-passo-3--cadastrar-seus-repositórios-java-squad-workspace)
+6. [Passo 4 — Executar Demandas, Gates Humanos e Retomada](#6-passo-4--executar-demandas-gates-humanos-e-retomada)
+7. [Passo 5 — Relatórios de Entrega e Pull Request](#7-passo-5--relatórios-de-entrega-e-pull-request)
+8. [Proxy, Certificados Corporativos e Boas Práticas no Windows](#8-proxy-certificados-corporativos-e-boas-práticas-no-windows)
+9. [Troubleshooting (Problemas Comuns no Windows)](#9-troubleshooting-problemas-comuns-no-windows)
 
 ---
 
-## 1. Arquitetura de Execução no Windows (Claude Code + Zero-Admin)
+## 1. Por que funciona sem Administrador
 
-```mermaid
-flowchart TB
-    subgraph WinUser["Perfil do Usuário no Windows (C:\\Users\\<SeuUsuario>\\ — Sem Admin)"]
-        USER(["Desenvolvedor / Tech Lead\n(Aprova etapas: [a] / [e] / [r])"])
-        CLI["CLI: squad.exe\n(Python 3.12 em %APPDATA%\\uv)"]
-        CAT[(".squad\\workspace.json\nCatálogo Híbrido de Projetos")]
-        SKILLS["skills\\\n(Spring Boot 4, REST API, Design Patterns)"]
-        CLAUDE["Claude Code CLI (claude)\n(claude -p --output-format json --tools '')"]
-        MVN["Apache Maven + JDK 21\n(mvn.cmd ou mvnw.cmd -B test)"]
-    end
+Nenhum componente do `squad` requer privilégios elevados (`UAC` / `Run as Administrator`) ou instaladores `.msi`:
 
-    subgraph Repos["Repositórios Locais no Windows (C:\\ ou D:\\)"]
-        R1["C:\\Users\\<Usuario>\\Projetos\\clientes-api\n└─ .squad\\ (index.db, KNOWLEDGE_BASE.md)"]
-        R2["C:\\Users\\<Usuario>\\Projetos\\pedidos-api\n└─ .squad\\ (index.db, KNOWLEDGE_BASE.md)"]
-        R3["D:\\Microservicos\\pagamentos-api\n└─ .squad\\ (index.db, KNOWLEDGE_BASE.md)"]
-    end
-
-    USER --> CLI
-    CLI --> CAT
-    CLI --> SKILLS
-    CLI -- "Prompt via stdin (Sem limite de 32 KB!)" --> CLAUDE
-    CLI -- "Validação de Build e Testes" --> MVN
-    CAT -- "Roteamento Automático (0 Tokens)" --> R1 & R2 & R3
-    MVN --> R1 & R2 & R3
-```
-
-### Como o `ClaudeCodeProvider` ([`src/squad/core/llm.py`](file:///home/flavio/Projetos/Agentes/src/squad/core/llm.py)) integra com o Claude Code:
-1. **Detecção Automática (`--provider auto`):**
-   - Na máquina Windows onde você tem o `claude` instalado (e não tem `agy`), o `squad` detecta automaticamente o binário `claude` no `PATH` e ativa o `ClaudeCodeProvider`.
-   - Você também pode fixar explicitamente com `--provider claude` ou definindo a variável de ambiente `SQUAD_PROVIDER=claude`.
-2. **Envio de Prompt via `stdin` (Zero Limite de Caracteres no Windows):**
-   - O `ClaudeCodeProvider` invoca `claude -p --output-format json --permission-mode plan --no-session-persistence --tools ""` e transmite todo o prompt (regras + skills + contexto RAG) via **`stdin`**.
-   - Isso **elimina completamente o limite de 32.767 caracteres** da linha de comando do Windows (`CreateProcessW`).
-3. **Desativação Nativa de Ferramentas (`--tools ""`):**
-   - Passa `--tools ""` para que o Claude Code responda diretamente com o JSON estruturado em um único turno rápido, sem tentar rodar comandos Bash/PowerShell por conta própria.
-4. **Contabilização Real de Custos e Tokens:**
-   - Extrai automaticamente `input_tokens`, `cache_read_input_tokens`, `output_tokens` e `total_cost_usd` do JSON do Claude Code e exibe no relatório final.
-
----
-
-## 2. Como o `squad` Funciona sem Permissão de Administrador no Windows
-
-Nenhum componente da Squad exige privilégios de Administrador (`Run as Administrator` / UAC):
-
-| Componente | Precisa de Admin? | Como funciona no modo Zero-Admin (Usuário Comum) |
+| Componente | Precisa de Admin? | Como funciona no modo Zero-Admin |
 | :--- | :---: | :--- |
-| **Gerenciador `uv` + Python 3.12** | **Não** | O `uv.exe` é apenas um executável único salvo em `C:\Users\<SeuUsuario>\.local\bin\uv.exe`. Ele baixa o Python 3.12 isolado em `%APPDATA%\uv\python` sem tocar no Registro do Sistema nem em `C:\Program Files`. |
-| **Bibliotecas (`tree-sitter-java`, `pydantic`, `typer`)** | **Não** | Todas têm pacotes binários pré-compilados (*wheels* `win_amd64.whl`). **Não exige** Visual Studio Build Tools nem compilador C/C++. |
-| **Banco RAG (`SQLite FTS5`)** | **Não** | Já vem embutido na biblioteca padrão do Python (`sqlite3`). Não instala serviço de banco de dados. |
-| **Variáveis de Ambiente (`PYTHONUTF8`, `PATH`, `JAVA_HOME`)** | **Não** | São gravadas no escopo `"User"` (`HKEY_CURRENT_USER\Environment`), que qualquer usuário comum do Windows tem permissão total para editar. |
-| **Bloqueio de `.ps1` no PowerShell (GPO Corporativa)** | **Não** | Se a sua empresa bloquear scripts `.ps1` no PowerShell, você pode usar o **Prompt de Comando (`cmd.exe`)** ou chamar diretamente o executável `uv.exe run squad ...` (não é necessário rodar `.venv\Scripts\activate.ps1`). |
-| **Java 21 / Maven / Git** | **Não** | Se ainda não estiverem instalados na máquina e você não puder rodar instaladores `.msi`, basta extrair os pacotes **`.zip` portáteis** em `C:\Users\<SeuUsuario>\tools\` (veja a Seção 3.3). |
+| **`uv` + Python 3.12+** | **Não** | O `uv.exe` é um binário único em `%USERPROFILE%\.local\bin\`. Ele baixa e gerencia o Python isoladamente em `%APPDATA%\uv\python\` sem tocar em `C:\Program Files` nem no registro do sistema. |
+| **Dependências Python** (`pydantic`, `pyyaml`, `typer`, `tree-sitter`, `tree-sitter-java`) | **Não** | Todas possuem *wheels* pré-compilados para Windows (`win_amd64.whl`). **Não exige** Visual Studio Build Tools nem compilador C/C++. |
+| **Banco RAG (`SQLite FTS5`)** | **Não** | Usa o `sqlite3` embutido no Python, gravando apenas o arquivo `<repo>\.squad\index.db`. Não instala serviço nem banco externo. |
+| **JDK 21, Maven, Git e `gh`** | **Não** | Se não estiverem instalados na máquina, todos podem ser extraídos via pacotes **`.zip` portáteis** em `%USERPROFILE%\tools\`. Para Maven, o [`BuildRunner`](../src/squad/core/sandbox.py#L19-L47) também detecta automaticamente `mvnw.cmd` dentro do repositório Java. |
+| **Variáveis de Ambiente** | **Não** | `PYTHONUTF8`, `JAVA_HOME`, `SQUAD_PROVIDER` e `PATH` são configuradas no escopo **Variáveis de usuário** (`HKEY_CURRENT_USER\Environment`). |
+| **GPO bloqueando `.ps1` no PowerShell** | **Não** | Todos os comandos funcionam normalmente no **Prompt de Comando (`cmd.exe`)** ou invocando `uv run squad ...` (sem precisar rodar `.venv\Scripts\activate.ps1`). |
 
 ---
 
-## 3. Passo 1 — Preparação do Ambiente Windows (100% Sem Admin)
+## 2. Escolha do Provedor de LLM (`claude` vs `agy`)
 
-Você pode usar tanto o **PowerShell normal (sem Admin)** quanto o **Prompt de Comando (`cmd.exe`)**.
+Em [`src/squad/core/llm.py`](../src/squad/core/llm.py#L273-L299), a seleção funciona assim:
 
-### 3.1 Configurar UTF-8 e Variáveis do Usuário (Sem Admin)
+- **`--provider auto` (padrão):** usa a variável `SQUAD_PROVIDER` se definida; caso contrário, procura `agy` no `PATH` e, se não encontrar, procura `claude`.
+- **`--provider claude` (Recomendado no Windows):**
+  - O `ClaudeCodeProvider` executa `claude -p --output-format json --permission-mode plan --no-session-persistence --tools ""` e envia o prompt completo via **`stdin`**.
+  - **Vantagem crítica no Windows:** contorna totalmente o limite de **32.767 caracteres** da API `CreateProcessW` do Windows, permitindo enviar skills e múltiplos arquivos Java completos sem truncamento.
+- **`--provider agy`:**
+  - O `AntigravityProvider` passa o prompt na linha de comando (`-p=...`).
+  - No Windows (`os.name == "nt"`), quando o prompt excede `WINDOWS_MAX_PROMPT_CHARS` (`30_000` caracteres), ele trunca automaticamente o miolo do prompt preservando início (regras/entrada) e fim (schema JSON/erros). Para demandas com muitos arquivos no `DevAgent`, prefira `--provider claude` quando disponível.
 
-No **PowerShell (usuário comum)**:
-```powershell
-# Configura o Python para usar UTF-8 por padrão no seu usuário (não requer Admin)
-[System.Environment]::SetEnvironmentVariable("PYTHONUTF8", "1", "User")
-$env:PYTHONUTF8 = "1"
+---
 
-# Define o Claude Code como provedor padrão no seu usuário (opcional, pois a auto-detecção já o encontra)
-[System.Environment]::SetEnvironmentVariable("SQUAD_PROVIDER", "claude", "User")
-$env:SQUAD_PROVIDER = "claude"
-```
+## 3. Passo 1 — Preparar o Ambiente Windows (Zero-Admin)
 
-*(Alternativa pelo **Prompt de Comando `cmd.exe`** caso prefira não usar PowerShell:)*
+> [!TIP]
+> Prefira criar sua pasta de trabalho em um caminho curto dentro do seu usuário, como `C:\Users\<SeuUsuario>\dev\`, para reduzir o risco de atingir limites de tamanho de caminho do Windows ao usar `git worktree` e pacotes Java profundos.
+
+### 3.1 Configurar UTF-8 (Obrigatório no Windows)
+
+Os subprocessos do Maven (`BuildRunner`) e saídas de console do Windows podem usar `cp1252` por padrão. Configure `PYTHONUTF8=1` no seu usuário para evitar `UnicodeDecodeError`:
+
+No **Prompt de Comando (`cmd.exe`)**:
 ```cmd
 setx PYTHONUTF8 1
+```
+
+*(Opcional, para fixar o Claude Code como padrão sem precisar passar `--provider claude`:)*
+```cmd
 setx SQUAD_PROVIDER claude
 ```
 
-### 3.2 Instalar o `uv` (Python 3.12+) Sem Permissão de Administrador
+Feche e reabra o terminal após usar `setx` para que as variáveis entrem em vigor.
 
-#### Opção 1 — Via PowerShell (se scripts estiverem liberados para o usuário):
+*(Alternativa via **PowerShell**, caso esteja liberado:)*
+```powershell
+[System.Environment]::SetEnvironmentVariable("PYTHONUTF8", "1", "User")
+$env:PYTHONUTF8 = "1"
+```
+
+### 3.2 Instalar o `uv` (sem Admin)
+
+#### Opção A — Via PowerShell (se scripts estiverem liberados)
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-#### Opção 2 — Via Download Direto do `.zip` (Caso o PowerShell `.ps1` seja bloqueado pela empresa):
-1. Baixe pelo navegador o arquivo oficial:
-   `https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip`
-2. Extraia o arquivo `uv.exe` dentro da pasta `C:\Users\<SeuUsuario>\.local\bin\`
-3. Adicione `C:\Users\<SeuUsuario>\.local\bin` ao `PATH` da sua conta:
-   - Pressione a tecla **Windows** e digite: **`Editar variáveis de ambiente para a sua conta`** (essa tela é do seu usuário e **não pede senha de Administrador**);
-   - Na caixa superior (**Variáveis de usuário**), selecione `Path` → **Editar** → **Novo** → adicione `C:\Users\<SeuUsuario>\.local\bin` → **OK**.
+#### Opção B — Via `.zip` oficial (se a política da empresa bloquear scripts `.ps1`)
+1. Baixe `uv-x86_64-pc-windows-msvc.zip` em `https://github.com/astral-sh/uv/releases/latest`.
+2. Extraia `uv.exe` para `C:\Users\<SeuUsuario>\.local\bin\uv.exe`.
+3. Pressione a tecla **Windows**, digite **`Editar variáveis de ambiente para a sua conta`** (não pede Admin), selecione `Path` em **Variáveis de usuário**, clique em **Editar** → **Novo** e adicione:
+   ```text
+   C:\Users\<SeuUsuario>\.local\bin
+   ```
 
-Feche e reabra o terminal e verifique:
+Abra um novo terminal (`cmd.exe` ou PowerShell) e valide:
 ```cmd
 uv --version
 ```
 
-### 3.3 Verificar Java 21, Maven, Git e Claude Code (Com Alternativa Portátil Sem Admin)
+### 3.3 Verificar ou Instalar JDK 21, Maven, Git e CLI de LLM (Sem Admin)
 
-Rode no terminal (`PowerShell` ou `cmd.exe`):
+Verifique o que já existe na máquina:
 ```cmd
 java -version
 mvn -version
 git --version
 claude --version
 ```
+*(Ou `agy --version`, se estiver usando Antigravity CLI.)*
 
-> [!TIP]
-> **E se faltar o JDK 21 ou o Maven e eu não tiver permissão de Administrador para instalar `.msi`?**
-> 1. Crie uma pasta no seu usuário: `C:\Users\<SeuUsuario>\tools\`
-> 2. **JDK 21 Portátil (`.zip`):** Baixe o arquivo **`.zip`** (e não `.msi`) do Eclipse Temurin 21 em [adoptium.net](https://adoptium.net/temurin/releases/?version=21&os=windows&arch=x64&package=jdk) e extraia em `C:\Users\<SeuUsuario>\tools\jdk-21`.
-> 3. **Apache Maven Portátil (`.zip`):** Baixe o `apache-maven-3.9.x-bin.zip` em [maven.apache.org/download.cgi](https://maven.apache.org/download.cgi) e extraia em `C:\Users\<SeuUsuario>\tools\maven`. *(Ou simplesmente tenha o `mvnw.cmd` dentro dos seus repositórios Spring Boot, que o `squad` usa automaticamente!).*
-> 4. Abra **"Editar variáveis de ambiente para a sua conta"** (sem Admin):
->    - Crie `JAVA_HOME` = `C:\Users\<SeuUsuario>\tools\jdk-21`
->    - Edite `Path` do usuário e adicione `%JAVA_HOME%\bin` e `C:\Users\<SeuUsuario>\tools\maven\bin`.
+Se algum deles faltar e você não puder rodar instaladores `.msi`/`.exe` com elevação, use versões portáteis em `C:\Users\<SeuUsuario>\tools\`:
 
-Configure também no Git do seu usuário (não requer Admin):
+1. **JDK 21 portátil (`.zip`):**
+   - Baixe o **`.zip`** (não `.msi`) do Eclipse Temurin 21 (`Windows x64`) em `https://adoptium.net/temurin/releases/?version=21&os=windows&arch=x64&package=jdk`.
+   - Extraia em `C:\Users\<SeuUsuario>\tools\jdk-21`.
+   - Nas **Variáveis de usuário** (sem Admin): crie `JAVA_HOME=C:\Users\<SeuUsuario>\tools\jdk-21` e adicione `%JAVA_HOME%\bin` ao `Path` do usuário.
+2. **Apache Maven portátil (`.zip`):**
+   - Baixe `apache-maven-3.9.x-bin.zip` em `https://maven.apache.org/download.cgi`.
+   - Extraia em `C:\Users\<SeuUsuario>\tools\maven` e adicione `C:\Users\<SeuUsuario>\tools\maven\bin` ao `Path` do usuário.
+   - *(Observação: se os seus projetos Spring Boot já tiverem `mvnw.cmd`, o `squad` usa `mvnw.cmd` automaticamente quando `mvn` não está no `PATH`.)*
+3. **Git portátil (obrigatório para branches e `worktrees`):**
+   - Se `git --version` falhar, baixe **MinGit** (`MinGit-*-64-bit.zip`) ou **PortableGit** (`PortableGit-*-64-bit.7z.exe` — autoextraível sem Admin) em `https://git-scm.com/downloads/win`.
+   - Extraia em `C:\Users\<SeuUsuario>\tools\git` e adicione `C:\Users\<SeuUsuario>\tools\git\cmd` ao `Path` do usuário.
+4. **GitHub CLI (`gh`) portátil (opcional, só para abertura automática de PR no GitHub):**
+   - Baixe o `.zip` do `gh` para Windows em `https://github.com/cli/cli/releases/latest` e extraia `bin\gh.exe` em `%USERPROFILE%\.local\bin\`. Sem `gh`, o `squad` ainda faz `git push`, gera `PULL_REQUEST.md` e exibe a URL de criação do PR no navegador.
+
+Configure o Git no escopo do usuário (sem Admin):
 ```cmd
 git config --global core.autocrlf input
 git config --global core.longpaths true
+git config --global user.name "Seu Nome"
+git config --global user.email "seu.email@empresa.com"
 ```
 
 ---
 
-## 4. Passo 2 — Transferindo e Instalando o Agente `squad` no Windows
+## 4. Passo 2 — Instalar o Projeto `squad` no Windows
 
-### 4.1 Copiar a Pasta do Projeto para o Seu Usuário Windows
+### 4.1 Obter o projeto no perfil do usuário
 
-Copie a pasta deste projeto para um diretório dentro do seu usuário no Windows, por exemplo:
-`C:\Users\<SeuUsuario>\Projetos\Agentes`
-
-**Arquivos e pastas que devem estar presentes:**
-```text
-C:\Users\<SeuUsuario>\Projetos\Agentes\
-├── pyproject.toml
-├── README.md
-├── docs\
-├── skills\
-├── src\
-│   └── squad\
-├── tests\
-└── examples\
+**Via Git (recomendado):**
+```cmd
+mkdir C:\Users\%USERNAME%\dev 2>nul
+cd C:\Users\%USERNAME%\dev
+git clone <URL_DO_REPOSITORIO_AGENTES> Agentes
+cd Agentes
 ```
 
-### 4.2 Criar o Ambiente Virtual e Instalar o `squad` (Sem Admin)
-
-Abra o terminal (`cmd.exe` ou `PowerShell`) na pasta do projeto:
-
+**Ou copiando a pasta manualmente (ex.: do Linux/WSL para o Windows):**
+Copie `pyproject.toml`, `uv.lock`, `README.md`, `docs\`, `skills\`, `src\`, `tests\` e `examples\` para `C:\Users\<SeuUsuario>\dev\Agentes` e remova eventuais artefatos de ambiente Linux antes de sincronizar:
 ```cmd
-cd C:\Users\<SeuUsuario>\Projetos\Agentes
-
-:: Se você copiou a pasta direto do Linux, apague a pasta .venv e .squad\workspace.json do Linux:
+cd C:\Users\%USERNAME%\dev\Agentes
 rmdir /s /q .venv 2>nul
 del /f /q .squad\workspace.json 2>nul
+```
 
-:: O uv baixa o Python 3.12 em pasta de usuário e instala todas as dependências em segundos:
+### 4.2 Criar o ambiente virtual e instalar o comando `squad`
+
+No `cmd.exe`, dentro da pasta `Agentes`:
+```cmd
 uv sync
-
-:: Instala o executável squad.exe em C:\Users\<SeuUsuario>\.local\bin:
 uv tool install --editable .
 ```
 
-### 4.3 Testar a Instalação
+- `uv sync` baixa o Python compatível (`>=3.11`, usando `3.12`) e instala as dependências em `.venv\` dentro do projeto.
+- `uv tool install --editable .` instala o executável `squad.exe` em `%USERPROFILE%\.local\bin\`, permitindo rodar `squad ...` de qualquer diretório (desde que `%USERPROFILE%\.local\bin` esteja no `Path` do usuário). Se preferir não instalar globalmente, basta usar `uv run squad ...` a partir da pasta `Agentes`.
+
+### 4.3 Validar a instalação
 
 ```cmd
-uv run pytest -q
 uv run squad --help
 uv run squad list-agents
 uv run squad skills list
 ```
 
+**Sobre a suíte de testes (`pytest`) no Windows:**
+```cmd
+uv run pytest -q -k "not (test_success_parses_response_and_usage or test_error_status_raises or test_hang_after_json_output_still_succeeds_quickly)"
+```
+> [!NOTE]
+> Em [`tests/test_llm_provider.py`](../tests/test_llm_provider.py#L11-L63), 3 testes unitários do `AntigravityProvider` criam scripts simulados com `#!/usr/bin/env bash` e `chmod`, que são específicos de ambiente POSIX/Linux e falham no Windows nativo ao tentar executar o script via `subprocess.Popen`. Os demais testes da suíte são multiplataforma.
+
 ---
 
-## 5. Passo 3 — Cadastrando Seus Repositórios Java 21 / Spring Boot 4 (`squad workspace`)
+## 5. Passo 3 — Cadastrar Seus Repositórios Java (`squad workspace`)
 
-Suponha que seus repositórios de APIs estejam em `C:\Users\<SeuUsuario>\Projetos\APIs\` (ou em um monorepo):
+Os repositórios de APIs Java 21 / Spring Boot 4 devem ficar fora da pasta `Agentes` (por exemplo, em `C:\Users\<SeuUsuario>\dev\apis\`):
 
 ```cmd
-cd C:\Users\<SeuUsuario>\Projetos\Agentes
+cd C:\Users\%USERNAME%\dev\Agentes
 
-:: Escaneia recursivamente uma pasta raiz e indexa todas as APIs com pom.xml:
-uv run squad workspace scan C:\Users\<SeuUsuario>\Projetos\APIs
+:: Opção A: escanear recursivamente uma pasta com vários repositórios ou monorepo
+uv run squad workspace scan C:\Users\%USERNAME%\dev\apis
 
-:: Ou adiciona um repositório específico em outro caminho:
-uv run squad workspace add C:\Users\<SeuUsuario>\OutrosProjetos\pagamentos-api --tag pix --tag cobranca
+:: Opção B: registrar um repositório avulso com tags opcionais
+uv run squad workspace add C:\Users\%USERNAME%\dev\pagamentos-api --tag pix --tag cobranca
 
-:: Lista todos os projetos descobertos, seus endpoints e tags:
+:: Conferir projetos, endpoints e entidades indexadas
 uv run squad workspace list
 ```
 
+Comandos úteis de inspeção do RAG (custo zero de LLM):
+```cmd
+uv run squad profile C:\Users\%USERNAME%\dev\apis\clientes-api
+uv run squad map C:\Users\%USERNAME%\dev\apis\clientes-api
+uv run squad impact C:\Users\%USERNAME%\dev\apis\clientes-api ClienteRepository
+```
+
 ---
 
-## 6. Passo 4 — Executando Demandas com o Claude Code no Windows
+## 6. Passo 4 — Executar Demandas, Gates Humanos e Retomada
 
-### 6.1 Escolhendo o Modelo do Claude Code (`--model`)
-
-Ao usar o Claude Code, você pode passar em `--model` qualquer alias ou nome de modelo suportado pela sua conta do Claude Code:
-- `--model sonnet` (Recomendado: excelente equilíbrio entre velocidade, qualidade de código Java 21 e custo — usa o Claude Sonnet mais recente da sua conta);
-- `--model opus` (Para demandas arquiteturais altamente complexas);
-- `--model haiku` (Mais rápido e econômico para demandas simples);
-- Ou omitir `--model` para usar o modelo padrão já configurado no seu `claude`.
-
-### 6.2 Comandos de Execução no Windows (Em Linha Única)
+### 6.1 Testar roteamento e executar o fluxo completo
 
 ```cmd
-cd C:\Users\<SeuUsuario>\Projetos\Agentes
+cd C:\Users\%USERNAME%\dev\Agentes
 
-:: 1. (Opcional) Verificar quais repositórios serão impactados pela demanda (0 tokens):
+:: Simula qual(is) API(s) do catálogo serão afetadas pela demanda (0 tokens)
 uv run squad workspace route examples\demands\CLI-25-reativar-e-filtrar-ativo.json
 
-:: 2. Executar o workflow completo usando o Claude Code (auto-detectado ou com --provider claude):
+:: Executa o workflow completo usando Claude Code (recomendado no Windows)
 uv run squad run-workflow examples\demands\CLI-25-reativar-e-filtrar-ativo.json --provider claude --model sonnet
 ```
 
-*(Caso queira apontar manualmente para um repositório específico sem usar o roteador automático:)*
+Para informar o repositório explicitamente (sem depender do catálogo):
 ```cmd
-uv run squad run-workflow C:\caminho\demanda.json --repo C:\Users\<SeuUsuario>\Projetos\APIs\minha-api --provider claude --model sonnet
+uv run squad run-workflow C:\caminho\demanda.json --repo C:\Users\%USERNAME%\dev\apis\clientes-api --provider claude --model sonnet
 ```
 
-### 6.3 Gate de Aprovação Humana e Retomada (Checkpoint)
+### 6.2 Como funcionam os Gates Humanos e Checkpoints
 
-1. Cada agente (`po`, `tech-lead`, `qa-explorer`, `dev-task-1..N`, `qa-tester`, `po-acceptor`) apresentará no terminal seu **Entendimento**, **Plano** e **Entregáveis**, aguardando sua decisão:
-   - `a` + `Enter` → **Aprovar** e executar;
-   - `e` + `Enter` → **Editar/Orientar** (digite instruções extras que serão injetadas no prompt do agente);
-   - `r` + `Enter` → **Rejeitar** e parar o fluxo.
-2. **Retomada automática:** Se qualquer etapa falhar ou se você interromper a execução (`Ctrl+C`), basta rodar o **mesmo comando `uv run squad run-workflow ...`** novamente: ele pulará todas as etapas já salvas em `<repo>\.squad\demands\<KEY>\` e continuará exatamente do agente onde parou!
+1. **Aprovação de agentes (`[a]provar / [e]ditar / [r]ejeitar`):**
+   - Na configuração atual, os agentes com aprovação humana habilitada (`require_approval: true`) são **`po`**, **`tech-lead`** e **`po-acceptor`**.
+   - Os agentes **`qa-explorer`**, **`dev`** (em ondas topológicas com `git worktree` isolada por tarefa) e **`qa-tester`** executam automaticamente (`require_approval: false`).
+2. **Estratégia Git (`Git Flow` vs `Trunk-Based`):**
+   - Se a branch `develop` já existir no repositório da API, o `squad` adota **Git Flow** automaticamente.
+   - Se `develop` **não** existir, o terminal perguntará uma única vez **`[g]itflow`** ou **`[t]runk-based`** e salvará a escolha em `<repo>\.squad\git_strategy.json`.
+3. **Perguntas em aberto ou impedimentos escalados:**
+   - Se o PO gerar `open_questions` ou algum agente escalar um impedimento ao humano, você pode responder na hora (quando solicitado) ou pausar e responder depois via CLI:
+     ```cmd
+     uv run squad answer CLI-27 "Sua resposta de negócio"
+     uv run squad resolve CLI-28 "Sua decisão para o impedimento"
+     ```
+   - Depois de responder, basta rodar novamente `uv run squad run-workflow ...` para retomar do checkpoint salvo em `<repo>\.squad\demands\<KEY>\` (use `--no-resume` apenas se quiser recomeçar do zero).
 
----
+### 6.3 Comandos por etapa ou agente avulso
 
-## 7. Passo 5 — Relatório de Entrega (`RELATORIO_ENTREGA.md`) e Auditoria
-
-Ao término do workflow (tanto no sucesso quanto em caso de erro em qualquer agente), o `squad`:
-
-1. **Imprime no Terminal o Resumo Detalhado de Finalização:**
-   - Status individual de cada agente (`✔ CONCLUÍDO`, `⏭ RETOMADO`, `✖ FALHOU`);
-   - Diagnóstico detalhado caso algum agente tenha apresentado erro;
-   - Tabela de arquivos alterados com linhas Antes → Depois (`+Adicionadas / -Removidas`) e barras visuais;
-   - Distribuição de tokens/tempo por agente e análise de performance do código gerado.
-2. **Gera o arquivo `<repo>\.squad\demands\<KEY>\RELATORIO_ENTREGA.md`** contendo:
-   - Indicadores Executivos (KPIs);
-   - Diagramas Mermaid (Fluxo de execução real, Arquitetura em camadas e Sequência HTTP);
-   - Gráficos Mermaid (`xychart-beta`) de Tokens por Agente e Linhas `+Add/-Del` por Arquivo;
-   - **Comparativo Antes vs. Depois da Implementação** (Diff unificado + código completo *Antes* e *Depois* de cada arquivo);
-   - Análise de Performance da API, Matriz de QA, ADRs e Release Notes.
-
-Para consultar ou regerar o relatório de qualquer demanda a qualquer momento:
 ```cmd
-uv run squad report CLI-25
-uv run squad report CLI-25 --markdown
+uv run squad run-demand examples\demands\CLI-25-reativar-e-filtrar-ativo.json --provider claude --model sonnet
+uv run squad run-dev CLI-25 --provider claude --model sonnet
+uv run squad run-qa CLI-25 --provider claude --model sonnet
 ```
 
 ---
 
-## 8. Configurações Corporativas (Nexus, Docker/Testcontainers, Gitignore)
+## 7. Passo 5 — Relatórios de Entrega e Pull Request
 
-1. **Maven Corporativo (`settings.xml`):**
-   - O arquivo `C:\Users\<SeuUsuario>\.m2\settings.xml` fica na pasta do seu usuário (não exige Admin). Certifique-se de que ele aponta para o Nexus/Artifactory da empresa caso suas APIs usem dependências internas.
-2. ** `.gitignore` Recomendado nas APIs:**
-   - Adicione `.squad/index.db*` e `.squad/demands/*/before/` ao `.gitignore` da API;
-   - Versione `.squad/KNOWLEDGE_BASE.md`, `.squad/PROJECT_PROFILE.md` e `.squad/demands/*/RELATORIO_ENTREGA.md` para compartilhar o conhecimento acumulado e os relatórios da Squad com o time.
+Ao concluir uma demanda:
+- O relatório detalhado é gerado em `<repo>\.squad\demands\<KEY>\RELATORIO_ENTREGA.md` (com KPIs, diagramas Mermaid, diff Antes vs. Depois e análise de tokens/tempo).
+- O manifesto de PR é salvo em `<repo>\.squad\demands\<KEY>\PULL_REQUEST.md`, a branch da demanda é enviada ao `origin` (quando configurado) e **nenhum merge automático** é feito na branch base (`develop`/`main`).
+- Para consultar ou reimprimir no terminal:
+  ```cmd
+  uv run squad report CLI-25
+  uv run squad report CLI-25 --markdown
+  ```
 
 ---
 
-## 9. Troubleshooting (Solução de Problemas Comuns no Windows)
+## 8. Proxy, Certificados Corporativos e Boas Práticas no Windows
 
-| Sintoma / Mensagem no Windows | Causa Provável | Solução Imediata (Sem Admin) |
+1. **Certificados TLS corporativos (Zscaler, Netskope, proxy HTTPS) sem Admin:**
+   - Para o `uv` aceitar a cadeia de certificados instalada no Windows do usuário:
+     ```cmd
+     setx UV_NATIVE_TLS true
+     ```
+   - Se houver proxy HTTP/HTTPS corporativo, configure no escopo do usuário (`setx HTTP_PROXY ...` e `setx HTTPS_PROXY ...`).
+   - Para o **Maven** aceitar certificados da empresa sem editar o `cacerts` do JDK como Admin:
+     ```cmd
+     setx MAVEN_OPTS "-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT"
+     ```
+   - Configure o repositório interno (Nexus/Artifactory) em `C:\Users\<SeuUsuario>\.m2\settings.xml`.
+2. **Controle do que entra no Git das APIs:**
+   - O `GitFlowManager` cria automaticamente `<repo>\.squad\.gitignore` com `*` para impedir que `index.db*`, `worktrees/` e `demands/*/before/` sujem commits de código.
+   - Se quiser versionar apenas a memória/relatórios (`KNOWLEDGE_BASE.md`, `PROJECT_PROFILE.md`, `RELATORIO_ENTREGA.md`), ajuste `<repo>\.squad\.gitignore` conforme a política do seu time.
+
+---
+
+## 9. Troubleshooting (Problemas Comuns no Windows)
+
+| Sintoma no Windows | Causa Provável | Solução (Sem Admin) |
 | :--- | :--- | :--- |
-| `O arquivo .ps1 não pode ser carregado porque a execução de scripts foi desabilitada neste sistema` | Política de grupo (GPO) da empresa bloqueou scripts PowerShell `.ps1`. | Abra o **Prompt de Comando (`cmd.exe`)** em vez do PowerShell, ou chame diretamente `%USERPROFILE%\.local\bin\uv.exe run squad ...`. |
-| `'uv' não é reconhecido como um comando interno ou externo` | `%USERPROFILE%\.local\bin` ainda não está no `Path` da sua conta de usuário. | Abra o menu Iniciar → digite **"Editar variáveis de ambiente para a sua conta"** → edite `Path` (usuário) → adicione `C:\Users\<SeuUsuario>\.local\bin` e reabra o terminal. |
-| `Binário 'claude' não encontrado no PATH` | O diretório onde o Claude Code está instalado não está no `PATH` da sessão atual. | Verifique com `where claude` no terminal onde você costuma usar o Claude Code e garanta que esse caminho está no `Path` das variáveis do seu usuário. |
-| `UnicodeDecodeError: 'charmap' codec can't decode byte` | Console Windows usando página de código `cp1252` legada. | Execute `setx PYTHONUTF8 1` no terminal e reabra a janela do terminal. |
-| `Executável 'mvn' não encontrado no PATH` | Maven não está no `Path` do usuário e o repositório não tem `mvnw.cmd`. | Extraia o Maven `.zip` em `C:\Users\<SeuUsuario>\tools\maven` e adicione `C:\Users\<SeuUsuario>\tools\maven\bin` no `Path` das variáveis de usuário. |
+| `O arquivo .ps1 não pode ser carregado porque a execução de scripts foi desabilitada` | GPO corporativa bloqueou scripts PowerShell. | Use o **Prompt de Comando (`cmd.exe`)** ou execute `uv run squad ...` diretamente (não precisa ativar `.venv\Scripts\activate.ps1`). |
+| `'uv' não é reconhecido como um comando interno ou externo` | `%USERPROFILE%\.local\bin` não está no `Path` do usuário ou o terminal não foi reaberto. | Adicione `C:\Users\<SeuUsuario>\.local\bin` em **Variáveis de usuário** → `Path` e abra um novo terminal. |
+| `Binário 'claude' não encontrado no PATH` (ou `'agy'`) | Pasta da CLI não está no `Path` do usuário. | Rode `where claude` no terminal onde o Claude Code funciona e adicione esse diretório ao `Path` das variáveis de usuário. |
+| `UnicodeDecodeError: 'charmap' codec can't decode byte` | Terminal/Python rodando em `cp1252`. | Rode `setx PYTHONUTF8 1` e abra uma nova janela do terminal. |
+| `Executável 'mvn' não encontrado no PATH nem wrapper mvnw` | Maven não está no `Path` do usuário e o projeto não tem `mvnw.cmd`. | Extraia o Apache Maven `.zip` em `%USERPROFILE%\tools\maven` e adicione `\bin` ao `Path` do usuário. |
+| Erro SSL/TLS ao rodar `uv sync` ou `mvn test` em rede corporativa | Proxy com inspeção SSL sem certificado no truststore padrão. | Configure `setx UV_NATIVE_TLS true` e `setx MAVEN_OPTS "-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT"`, e reinicie o terminal. |
+| Falha ao remover/criar `.squad\worktrees` (`PermissionError` / arquivo em uso) | Antivírus, Windows Search ou IDE (IntelliJ/VS Code) travando pasta temporária de `git worktree`. | Use caminhos curtos (ex.: `C:\Users\<Usuario>\dev\`), marque `.squad\worktrees` como excluída na IDE e habilite `git config --global core.longpaths true`. |
+| Erro de `WinError 193` em `tests\test_llm_provider.py` ao rodar `pytest` | Os 3 mocks de `agy` nesse arquivo usam `#!/usr/bin/env bash`. | Execute os testes filtrando esses 3 mocks POSIX com o comando da Seção 4.3. |
