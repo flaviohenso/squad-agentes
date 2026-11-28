@@ -187,18 +187,47 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
         return gaps or super().check_readiness(data, usage)  # sem custo de LLM se já bloqueado
 
     def gather_context(self, data: BaseModel) -> str:
-        s = data.story  # type: ignore[attr-defined]
-        query = " ".join(
-            [
-                s.summary,
-                s.business_goal,
-                *s.business_rules,
-                *(f"{a.when} {a.then}" for a in s.acceptance_criteria),
-                *s.non_functional,
-                *s.assumptions,
-            ]
-        )
+        inp: TechLeadInput = data  # type: ignore[assignment]
+        s = inp.story
+        terms = [
+            s.summary,
+            s.business_goal,
+            *s.business_rules,
+            *(f"{a.when} {a.then}" for a in s.acceptance_criteria),
+            *s.non_functional,
+            *s.assumptions,
+        ]
+        if isinstance(inp.human_spec, str) and inp.human_spec.strip():
+            terms.append(inp.human_spec[:1500])
+        elif inp.human_spec is not None:
+            terms.extend(
+                [
+                    inp.human_spec.approach,
+                    *inp.human_spec.target_components,
+                    *inp.human_spec.data_model_changes,
+                    *inp.human_spec.constraints,
+                    *(f"{ep.method} {ep.path} {ep.summary}" for ep in inp.human_spec.api_contract),
+                ]
+            )
+        query = " ".join(t for t in terms if t)
         return build_context(self.repo, query, max_chars=self.context_chars, include_tests=True)
+
+    def build_task_prompt(self, data: TechLeadInput, feedback: str = "") -> str:  # type: ignore[override]
+        prompt = super().build_task_prompt(data, feedback)
+        if data.mode == "align" or data.human_spec is not None:
+            align_note = (
+                "\n\n## Diretriz Obrigatória — Modo Alinhamento com Especificação Humana (`mode='align'`)\n"
+                "- A especificação em `human_spec` (e decisões já registradas na entrada) já foi aprovada pelo Tech Lead humano. "
+                "NÃO reinvente a arquitetura nem substitua decisões técnicas definidas nela.\n"
+                "- Use o contexto do repositório (RAG) para:\n"
+                "  1) Verificar se componentes/métodos citados existem no código (`change: 'modify'`) ou devem ser marcados como `change: 'new'`;\n"
+                "  2) Resolver caminhos reais em `files_hint` (incluindo classes `*Test.java` impactadas);\n"
+                "  3) Fatiar o trabalho em `DevTask`s pequenas, sem colisões paralelas e cobrindo 100% dos critérios de aceite;\n"
+                "  4) Preencher `qa_handoff`, `assumptions_resolution` e `security_and_performance_notes`;\n"
+                "  5) Registrar em `risks` ou `open_questions` APENAS contradições objetivas detectadas no código real."
+            )
+            prompt += align_note
+        return prompt
 
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         inp: TechLeadInput = data  # type: ignore[assignment]
@@ -275,7 +304,7 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
         compact_devs = [
             d.model_copy(
                 update={
-                    "changes": [c.model_copy(update={"content": ""}) for c in d.changes]
+                    "changes": [c.model_copy(update={"content": "", "edits": [], "patch": ""}) for c in d.changes]
                 }
             )
             for d in inp.dev_outputs

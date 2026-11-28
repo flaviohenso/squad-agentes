@@ -61,6 +61,7 @@ class FileDiffStat(BaseModel):
 STATUS_ICON = {
     "done": "✔ CONCLUÍDO",
     "resumed": "⏭ RETOMADO (CHECKPOINT)",
+    "skipped": "↷ PULADO (ENTRADA HUMANA)",
     "failed": "✖ FALHOU",
     "blocked": "⚠ BLOQUEADO (READINESS)",
     "impeded": "🚧 IMPEDIDO",
@@ -749,11 +750,17 @@ def generate_po_refinement_report(
     story: RefinedStory | None = None,
     demand: Demand | None = None,
     gaps: list[str] | None = None,
+    skipped_human: bool = False,
 ) -> Path:
     """Gera o relatório individual pós-execução do PO Refiner (`01_PO_REFINEMENT_REPORT.md`)."""
     out = Path(repo).resolve() / ".squad" / "demands" / demand_key
     out.mkdir(parents=True, exist_ok=True)
-    status_lbl = "✅ REFINADA" if (story and not story.open_questions and not gaps) else "⚠️ PENDENTE / BLOQUEADA"
+    if skipped_human and story:
+        status_lbl = "↷ PULADO (ESPECIFICAÇÃO HUMANA --skip-po)"
+    elif story and not story.open_questions and not gaps:
+        status_lbl = "✅ REFINADA"
+    else:
+        status_lbl = "⚠️ PENDENTE / BLOQUEADA"
     md: list[str] = [
         f"# Relatório do Product Owner (Refinamento) — `{demand_key}`",
         "",
@@ -1068,7 +1075,7 @@ def format_terminal_summary(
     lines.append(sep)
 
     # 1. Etapas realizadas com sucesso vs com erro
-    done_steps = [s for s in steps if s.status in ("done", "resumed")]
+    done_steps = [s for s in steps if s.status in ("done", "resumed", "skipped")]
     err_steps = [s for s in steps if s.status in ("failed", "blocked", "rejected", "impeded")]
     pend_steps = [s for s in steps if s.status == "pending"]
 

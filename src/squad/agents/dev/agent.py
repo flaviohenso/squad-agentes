@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import difflib
 import threading
 
 from pydantic import BaseModel, ValidationError
@@ -10,11 +11,12 @@ from squad.core.agent import BaseAgent, Usage
 from squad.core.approval import Approver
 from squad.core.gitflow import GitFlowManager, format_conventional_commit
 from squad.core.llm import LLMError, LLMProvider, extract_json
-from squad.core.sandbox import BuildRunner, apply_changes, restore_snapshot, snapshot_files
+from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
 from squad.models import DevInput, DevOutput
 from squad.rag.indexer import db_path_for, index_repo
+from squad.rag.java_parser import parse_java
 from squad.rag.repomap import build_profile, build_repo_map
-from squad.rag.store import Store
+from squad.rag.store import Store, split_terms
 
 
 class DevAgent(BaseAgent[DevInput, DevOutput]):
@@ -56,6 +58,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         ]
         hint_set = {h.lstrip("./") for h in inp.task.files_hint if h.lstrip("./")}
         files = self._resolve_relevant_files(inp)
+        query_terms = set(split_terms(f"{inp.task.title} {inp.task.description}"))
         file_blocks: list[str] = []
         base_len = sum(len(p) for p in parts) + 60
         used_len = base_len
@@ -67,6 +70,12 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 if rel in hint_set or used_len + len(block) <= self.context_chars:
                     file_blocks.append(block)
                     used_len += len(block) + 2
+                elif rel.endswith(".java") and self.context_chars - used_len >= 1200:
+                    excerpt = _ast_excerpt_for_java(content, query_terms, self.context_chars - used_len - 40)
+                    if excerpt:
+                        ex_block = f"// FILE (excerto AST): {rel}\n{excerpt}"
+                        file_blocks.append(ex_block)
+                        used_len += len(ex_block) + 2
         if file_blocks:
             parts.append("### Conteúdo completo dos arquivos relevantes\n" + "\n\n".join(file_blocks))
         text = "\n\n".join(parts)
@@ -169,12 +178,17 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
             try:
                 self._emit_progress(status="running", phase=f"Aplicando {len(paths)} arquivo(s)", percent=68)
                 snap = snapshot_files(self.repo, paths)
-                apply_changes(self.repo, out.changes)
+                materialized = apply_changes_materialized(self.repo, out.changes)
+                out = out.model_copy(update={"changes": materialized})
             except ValueError as e:
                 err_msg = str(e)
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = f"{base_prompt}\n\nCaminho inválido em changes: {err_msg}. Corrija e responda apenas JSON válido."
+                prompt = (
+                    f"{base_prompt}\n\nFalha ao aplicar `changes`: {err_msg}\n"
+                    "Corrija `path` ou os blocos `edits` (use texto literal exato do arquivo atual com 2-3 linhas de contexto) "
+                    "e responda apenas JSON válido."
+                )
                 continue
 
             self._emit_progress(
@@ -218,17 +232,64 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 )
             build_err = f"Falha no build/test (código {build.returncode}):\n{build.output}"
             errors = [build_err]
-            prev_files = "\n\n".join(
-                f"// SUA VERSÃO ANTERIOR DE {ch.path}:\n"
-                + "\n".join(f"{i}: {ln}" for i, ln in enumerate(ch.content.splitlines(), 1))
-                for ch in out.changes
-            )
+            prev_files = _format_failed_attempt_changes(snap, out.changes)
             prompt = (
                 f"{base_prompt}\n\n"
                 f"## Tentativa anterior que falhou no build/testes\n{prev_files[:12000]}\n\n"
                 f"## Saída de erro do Maven (`mvn test`)\n{build.output}\n\n"
-                "Corrija os arquivos em `changes` (envie o conteúdo completo de cada arquivo, sem números de linha, "
-                "e lembre-se de atualizar os mocks `when(...)`/`verify(...)` de testes existentes caso tenha alterado "
-                "a assinatura ou sobrecarga chamada no Controller/Service). Responda imediatamente apenas com o JSON válido."
+                "Os arquivos no workspace foram restaurados ao estado original antes desta tentativa; "
+                "se usar `edits`, referencie o texto original do contexto. "
+                "Corrija os arquivos em `changes` (lembrando de atualizar mocks `when(...)`/`verify(...)` de testes existentes "
+                "se alterou assinatura/sobrecarga chamada no Controller/Service). Responda imediatamente apenas com o JSON válido."
             )
         return None, errors
+
+
+def _ast_excerpt_for_java(content: str, query_terms: set[str], budget: int) -> str:
+    """Extrai cabeçalho/imports + métodos completos relevantes de arquivo Java grande sem cortar blocos ao meio."""
+    try:
+        jf = parse_java(content)
+    except Exception:
+        return ""
+    lines = content.splitlines()
+    if not jf.types:
+        return ""
+    first_type = jf.types[0]
+    header_end = first_type.methods[0].start_line - 1 if first_type.methods else min(len(lines), first_type.start_line + 15)
+    header = "\n".join(lines[: max(1, header_end)])
+    chunks = [header]
+    used = len(header)
+    scored: list[tuple[int, int, str]] = []
+    for t in jf.types:
+        for m in t.methods:
+            terms = set(split_terms(f"{m.name} {m.source}"))
+            overlap = len(query_terms & terms)
+            scored.append((overlap, m.start_line, m.source))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    chosen = [(ln, src) for ov, ln, src in scored if ov > 0] or [(ln, src) for _, ln, src in scored]
+    selected_blocks: list[tuple[int, str]] = []
+    for ln, src in chosen:
+        if used + len(src) + 4 > budget:
+            continue
+        selected_blocks.append((ln, src))
+        used += len(src) + 4
+    selected_blocks.sort(key=lambda item: item[0])
+    chunks.extend(src for _, src in selected_blocks)
+    return "\n\n".join(chunks)
+
+
+def _format_failed_attempt_changes(snap: dict[str, bytes | None], changes) -> str:
+    blocks: list[str] = []
+    for ch in changes:
+        raw_orig = snap.get(ch.path)
+        if raw_orig is not None:
+            orig_lines = raw_orig.decode("utf-8", errors="replace").splitlines()
+            new_lines = ch.content.splitlines()
+            diff = "\n".join(
+                difflib.unified_diff(orig_lines, new_lines, fromfile=f"a/{ch.path}", tofile=f"b/{ch.path}", lineterm="", n=3)
+            )
+            blocks.append(f"// DIFF DA TENTATIVA ANTERIOR EM {ch.path}:\n{diff or '(sem alterações)'}")
+        else:
+            numbered = "\n".join(f"{i}: {ln}" for i, ln in enumerate(ch.content.splitlines(), 1))
+            blocks.append(f"// SUA VERSÃO ANTERIOR DE {ch.path}:\n{numbered}")
+    return "\n\n".join(blocks)

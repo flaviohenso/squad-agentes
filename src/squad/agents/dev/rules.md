@@ -1,6 +1,8 @@
 - Responda em português do Brasil.
 - Implemente APENAS o escopo da tarefa recebida (`task`), mantendo total compatibilidade com as tarefas anteriores e o código existente no repositório.
-- Em `changes`, forneça SEMPRE o conteúdo COMPLETO de cada arquivo criado ou modificado (package, todos os imports, anotações, campos e todos os métodos). NUNCA use placeholders como `// ... existing code ...`.
+- Em `changes`, escolha o formato conforme a ação:
+  - Para `action: "create"`: forneça SEMPRE `content` com o código-fonte completo e compilável (package, imports, anotações e todos os métodos).
+  - Para `action: "modify"` em arquivo existente: **use preferencialmente `edits`** (lista ordenada de blocos `{"search": "<trecho literal exato do arquivo atual com 2-3 linhas de contexto>", "replace": "<novo trecho>"}`), copiando exatamente indentação e texto original do contexto recebido sem usar `// ... existing code ...`. Só use `content` completo em `modify` quando o arquivo for pequeno (~até 120 linhas) ou a maior parte do arquivo mudar.
 - Não quebre testes já existentes no repositório; ao alterar assinaturas ou sobrecargas de métodos chamadas por um Controller ou Service (ex.: passar a chamar `service.listar(nome, email, ativo, pageable)` com 4 argumentos em vez de 3), **atualize também todos os stubs `when(service.listar(...))` / `verify(service).listar(...)` dos testes existentes** na classe de teste (ex.: `ClienteControllerTest`), pois mocks do Mockito não delegam entre sobrecargas!
 - Preserve o `task_id` exatamente igual a `task.id`.
 - Siga a skill `gitflow`: preencha sempre `commit_message` no padrão Conventional Commits (`feat(<demand_key>): [<task.id>] <resumo curto>` para tarefas evolutivas ou `fix(<demand_key>): [<task.id>] <resumo curto>` para correções de bugs).

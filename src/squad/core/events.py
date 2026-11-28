@@ -54,6 +54,7 @@ class AgentTaskState(BaseModel):
         "retrying",
         "done",
         "resumed",
+        "skipped",
         "impeded",
         "blocked",
         "rejected",

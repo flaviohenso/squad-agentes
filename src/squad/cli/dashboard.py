@@ -32,6 +32,7 @@ STATUS_STYLE = {
     "retrying": ("↻ RETRY", "bold yellow"),
     "done": ("✔ CONCLUÍDO", "bold green"),
     "resumed": ("⏭ RETOMADO", "green"),
+    "skipped": ("↷ PULADO", "dim"),
     "impeded": ("🚧 IMPEDIDO", "bold yellow"),
     "blocked": ("⚠ BLOQUEADO", "bold red"),
     "rejected": ("🚫 REJEITADO", "bold red"),
@@ -98,6 +99,8 @@ def render_live_dashboard(state: SquadLiveState, now: float | None = None) -> Pa
         lbl = STAGE_LABELS.get(k, k)
         if st in ("done", "resumed"):
             icon, style = "✔", "green"
+        elif st == "skipped":
+            icon, style = "↷", "dim"
         elif st == "running":
             if k == "dev" and state.devs_total > 0:
                 lbl = f"Devs {state.devs_done}/{state.devs_total}"

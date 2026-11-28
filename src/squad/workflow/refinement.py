@@ -7,16 +7,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
 from squad.agents.po.agent import POAgent
-from squad.agents.techlead.agent import TechLeadAgent
+from squad.agents.techlead.agent import TechLeadAgent, validate_tech_design
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver, Decision
 from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
 from squad.core.llm import LLMProvider
-from squad.models import Demand, TechLeadInput
+from squad.models import Demand, TechDesign, TechLeadInput
+from squad.rag.indexer import db_path_for, index_repo
+from squad.workflow.intake import prepare_skipped_po_story, resolve_effective_tech_lead_mode
 from squad.workflow.report import generate_po_refinement_report, generate_tech_design_report
 
 
@@ -45,6 +48,9 @@ def run_refinement(
     out_dir: Path | None = None,
     review_po_output: bool = False,
     tracker: ProgressTracker | None = None,
+    skip_po: bool = False,
+    tech_lead_mode: Literal["design", "align", "skip"] = "design",
+    tech_design_override: TechDesign | None = None,
 ) -> RefinementResult:
     repo = Path(repo)
     out = out_dir or repo / ".squad" / "demands" / demand.key
@@ -71,54 +77,97 @@ def run_refinement(
         active_tracker.finish_workflow(False, res.status)
         return res
 
-    active_tracker.set_pipeline_stage("po", "running")
-    po_agent = POAgent(llm, approver, repo=repo, tracker=active_tracker)
-    po = po_agent.run(demand)
-    account(po)
-    if po.status != Status.DONE:
-        po_rep = generate_po_refinement_report(repo, demand.key, story=None, demand=demand, gaps=po.gaps)
-        res.artifacts.append(str(po_rep))
-        active_tracker.set_pipeline_stage("po", po.status.value)
-        return stop(po)
+    if skip_po:
+        story_obj, po_arts, po_gaps = prepare_skipped_po_story(demand, repo, out, active_tracker)
+        res.artifacts.extend(po_arts)
+        if story_obj is None:
+            blk = AgentResult(agent="po-refiner", status=Status.BLOCKED, gaps=po_gaps)
+            return stop(blk)
+    else:
+        active_tracker.set_pipeline_stage("po", "running")
+        po_agent = POAgent(llm, approver, repo=repo, tracker=active_tracker)
+        po = po_agent.run(demand)
+        account(po)
+        if po.status != Status.DONE:
+            po_rep = generate_po_refinement_report(repo, demand.key, story=None, demand=demand, gaps=po.gaps)
+            res.artifacts.append(str(po_rep))
+            active_tracker.set_pipeline_stage("po", po.status.value)
+            return stop(po)
 
-    if review_po_output:
-        po_rep = generate_po_refinement_report(repo, demand.key, story=po.output, demand=demand)
-        rev = approver.review_report(
-            f"PO Refiner · {demand.key}",
-            po_rep,
-            [
-                f"Resumo: {po.output.summary}",
-                f"Critérios: {len(po.output.acceptance_criteria)} | Perguntas em aberto: {len(po.output.open_questions)}",
-            ],
+        if review_po_output:
+            po_rep = generate_po_refinement_report(repo, demand.key, story=po.output, demand=demand)
+            rev = approver.review_report(
+                f"PO Refiner · {demand.key}",
+                po_rep,
+                [
+                    f"Resumo: {po.output.summary}",
+                    f"Critérios: {len(po.output.acceptance_criteria)} | Perguntas em aberto: {len(po.output.open_questions)}",
+                ],
+            )
+            if rev.decision == Decision.REJECT:
+                res.status, res.stopped_at, res.gaps = f"{po.agent}:rejected", po.agent, [rev.feedback or "Rejeitado na revisão pós-PO"]
+                active_tracker.set_pipeline_stage("po", "rejected")
+                active_tracker.finish_workflow(False, res.status)
+                return res
+            if rev.decision == Decision.EDIT and rev.feedback:
+                po2_out, po2_errs = po_agent.execute(demand, rev.feedback, po.usage)
+                if po2_out is None:
+                    po.gaps = po2_errs
+                    active_tracker.set_pipeline_stage("po", "failed")
+                    return stop(po)
+                po.output = po2_out
+
+        story_obj = po.output
+        res.artifacts.append(_save(out, "01_refined_story.json", story_obj))
+        res.artifacts.append(str(generate_po_refinement_report(repo, demand.key, story=story_obj, demand=demand)))
+        active_tracker.set_pipeline_stage("po", "done")
+        active_tracker.add_event("po-refiner", f"História refinada ({len(story_obj.acceptance_criteria)} ACs).", level="success")
+
+    if not db_path_for(repo).exists():
+        index_repo(repo)
+
+    effective_tl_mode = resolve_effective_tech_lead_mode(demand, tech_lead_mode, tech_design_override)
+    if effective_tl_mode == "skip":
+        if tech_design_override is None:
+            blk = AgentResult(
+                agent="tech-lead",
+                status=Status.BLOCKED,
+                gaps=["Modo `--tech-lead-mode skip` exige `--tech-design <arquivo.json>`."],
+            )
+            active_tracker.set_pipeline_stage("tech-lead", "blocked")
+            return stop(blk)
+        val_errors, val_warnings = validate_tech_design(tech_design_override, story_obj, repo)
+        if val_errors:
+            blk = AgentResult(agent="tech-lead", status=Status.BLOCKED, gaps=val_errors)
+            active_tracker.set_pipeline_stage("tech-lead", "blocked")
+            return stop(blk)
+        res.artifacts.append(_save(out, "02_tech_design.json", tech_design_override))
+        res.artifacts.append(
+            str(generate_tech_design_report(repo, demand.key, tech_design_override, story=story_obj, warnings=val_warnings))
         )
-        if rev.decision == Decision.REJECT:
-            res.status, res.stopped_at, res.gaps = f"{po.agent}:rejected", po.agent, [rev.feedback or "Rejeitado na revisão pós-PO"]
-            active_tracker.set_pipeline_stage("po", "rejected")
-            active_tracker.finish_workflow(False, res.status)
-            return res
-        if rev.decision == Decision.EDIT and rev.feedback:
-            po2_out, po2_errs = po_agent.execute(demand, rev.feedback, po.usage)
-            if po2_out is None:
-                po.gaps = po2_errs
-                active_tracker.set_pipeline_stage("po", "failed")
-                return stop(po)
-            po.output = po2_out
-
-    res.artifacts.append(_save(out, "01_refined_story.json", po.output))
-    res.artifacts.append(str(generate_po_refinement_report(repo, demand.key, story=po.output, demand=demand)))
-    active_tracker.set_pipeline_stage("po", "done")
-    active_tracker.add_event("po-refiner", f"História refinada ({len(po.output.acceptance_criteria)} ACs).", level="success")
+        active_tracker.set_pipeline_stage("tech-lead", "skipped")
+        active_tracker.update_agent("tech-lead", role="Tech Lead (desenho técnico)", status="skipped", phase="Especificação fornecida", percent=100)
+        active_tracker.finish_workflow(True)
+        _save(out, "status.json", res)
+        return res
 
     active_tracker.set_pipeline_stage("tech-lead", "running")
     tl_agent = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker)
-    tl = tl_agent.run(TechLeadInput(story=po.output, priority=demand.priority))
+    tl = tl_agent.run(
+        TechLeadInput(
+            story=story_obj,
+            priority=demand.priority,
+            human_spec=demand.technical_spec,
+            mode=effective_tl_mode,
+        )
+    )
     account(tl)
     if tl.status != Status.DONE:
         active_tracker.set_pipeline_stage("tech-lead", tl.status.value)
         return stop(tl)
     res.artifacts.append(_save(out, "02_tech_design.json", tl.output))
     res.artifacts.append(
-        str(generate_tech_design_report(repo, demand.key, tl.output, story=po.output, warnings=tl_agent.last_warnings))
+        str(generate_tech_design_report(repo, demand.key, tl.output, story=story_obj, warnings=tl_agent.last_warnings))
     )
     active_tracker.set_pipeline_stage("tech-lead", "done")
     active_tracker.add_event("tech-lead", f"Desenho concluído ({len(tl.output.tasks)} tarefa(s)).", level="success")

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ValidationError
 from squad.core.agent import BaseAgent, Usage
 from squad.core.approval import Approver
 from squad.core.llm import LLMError, LLMProvider, extract_json
-from squad.core.sandbox import BuildRunner, apply_changes, restore_snapshot, snapshot_files
+from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
 from squad.models import QAReport, QATestInput
 from squad.rag.indexer import db_path_for, index_repo, iter_files
 from squad.rag.repomap import build_profile
@@ -44,7 +44,7 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
         compact_devs = [
             d.model_copy(
                 update={
-                    "changes": [c.model_copy(update={"content": ""}) for c in d.changes]
+                    "changes": [c.model_copy(update={"content": "", "edits": [], "patch": ""}) for c in d.changes]
                 }
             )
             for d in data.dev_outputs
@@ -120,8 +120,18 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
 
             self._emit_progress(status="running", phase="Executando testes adicionais do QA (mvn test)", percent=85)
             paths = [c.path for c in out.additional_test_changes]
-            snap = snapshot_files(self.repo, paths)
-            apply_changes(self.repo, out.additional_test_changes)
+            try:
+                snap = snapshot_files(self.repo, paths)
+                materialized = apply_changes_materialized(self.repo, out.additional_test_changes)
+                out = out.model_copy(update={"additional_test_changes": materialized})
+            except ValueError as e:
+                err_msg = str(e)
+                errors = [err_msg]
+                prompt = (
+                    f"{base_prompt}\n\nFalha ao aplicar `additional_test_changes`: {err_msg}\n"
+                    "Corrija `path` ou `edits`/`content` e responda apenas JSON válido."
+                )
+                continue
             build = self.builder.run(self.repo)
             if build.ok:
                 from squad.core.gitflow import GitFlowManager

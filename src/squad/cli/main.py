@@ -166,24 +166,86 @@ def _run_with_live_ui(tracker, dashboard: bool, json_output: bool, fn):
     return fn()
 
 
+def _load_demand_with_warnings(
+    demand_file: Path,
+    *,
+    llm=None,
+    parse_text: bool = False,
+    quiet_warnings: bool = False,
+):
+    from squad.workflow.intake import load_demand_file
+
+    loaded = load_demand_file(demand_file, llm=llm, parse_text=parse_text)
+    if not quiet_warnings and loaded.warnings:
+        for w in loaded.warnings:
+            typer.secho(f"[Aviso Jira/Intake] {w}", fg=typer.colors.YELLOW)
+    return loaded.demand
+
+
+@app.command("parse-demand")
+def parse_demand_cmd(
+    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Arquivo .txt, .md, .xml ou .json da demanda"),
+    output_file: Path | None = typer.Option(None, "--output", "-o", help="Caminho opcional para salvar o JSON estruturado (ex.: 00_demand.json)"),
+    parse_text: bool = typer.Option(False, "--parse-text", help="Usar LLM leve para normalizar texto livre desestruturado"),
+    model: str = typer.Option(None, help="Modelo do LLM (quando --parse-text estiver ativo)"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+) -> None:
+    """Converte uma história exportada do Jira (.txt, .md, .xml ou .json) para o formato JSON da Squad."""
+    llm = create_llm_provider(provider=provider, default_model=model) if parse_text else None
+    demand = _load_demand_with_warnings(demand_file, llm=llm, parse_text=parse_text, quiet_warnings=False)
+    payload = demand.model_dump_json(indent=2)
+    if output_file is not None:
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        output_file.write_text(payload, encoding="utf-8")
+        typer.secho(f"Demanda {demand.key} convertida e salva em: {output_file}", fg=typer.colors.GREEN)
+    else:
+        typer.echo(payload)
+
+
+def _prepare_human_inputs(demand, tech_spec: Path | None, tech_lead_mode: str, tech_design: Path | None):
+    from squad.workflow.intake import load_human_tech_spec, load_tech_design_file
+
+    mode = tech_lead_mode.strip().lower()
+    if mode not in ("design", "align", "skip"):
+        raise typer.BadParameter(f"`--tech-lead-mode` inválido: '{tech_lead_mode}'. Use design, align ou skip.")
+
+    if tech_spec is not None:
+        demand = demand.model_copy(update={"technical_spec": load_human_tech_spec(tech_spec)})
+        if mode == "design":
+            mode = "align"
+
+    design_override = None
+    if tech_design is not None:
+        design_override = load_tech_design_file(tech_design)
+        if tech_lead_mode == "design":
+            mode = "skip"
+
+    return demand, mode, design_override
+
+
 # ---------------- Fluxo PO → Tech Lead (Fase 2) ----------------
 @app.command("run-demand")
 def run_demand(
-    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="JSON da demanda (formato Jira ou simplificado)"),
+    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Arquivo da demanda (.json, .txt, .md ou .xml do Jira)"),
     repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional: se omitido, descobre via catálogo)"),
     model: str = typer.Option(None, help="Modelo do LLM para os agentes"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes de ir ao Tech Lead"),
+    skip_po: bool = typer.Option(False, "--skip-po", help="Pular o agente PO e converter critérios humanos diretamente em história (0 tokens)"),
+    parse_text: bool = typer.Option(False, "--parse-text", help="Normalizar arquivo .txt/.md livre via LLM caso falte estrutura explícita"),
+    tech_spec: Path | None = typer.Option(None, "--tech-spec", exists=True, dir_okay=False, help="Arquivo .md/.json com especificação técnica do Tech Lead humano"),
+    tech_lead_mode: str = typer.Option("design", "--tech-lead-mode", help="Atuação do Tech Lead: design, align (RAG + spec humana) ou skip"),
+    tech_design: Path | None = typer.Option(None, "--tech-design", exists=True, dir_okay=False, help="TechDesign JSON pronto para uso com --tech-lead-mode skip"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
 ) -> None:
     """Executa Demanda → PO → Tech Lead (descobre automaticamente os projetos afetados se --repo for omitido)."""
     from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
-    from squad.models import Demand
     from squad.workflow.refinement import run_refinement
 
-    demand = Demand.from_jira(json.loads(demand_file.read_text(encoding="utf-8")))
-    repos = _resolve_repos_for_demand(demand, repo)
     llm = create_llm_provider(provider=provider, default_model=model)
+    demand = _load_demand_with_warnings(demand_file, llm=llm, parse_text=parse_text)
+    demand, tl_mode, tl_override = _prepare_human_inputs(demand, tech_spec, tech_lead_mode, tech_design)
+    repos = _resolve_repos_for_demand(demand, repo)
     all_ok = True
     for target_repo in repos:
         tracker = ProgressTracker(
@@ -206,6 +268,9 @@ def run_demand(
                 CLIApprover(tracker=tracker),
                 review_po_output=review_po,
                 tracker=tracker,
+                skip_po=skip_po,
+                tech_lead_mode=tl_mode,  # type: ignore[arg-type]
+                tech_design_override=tl_override,
             ),
         )
         typer.echo(res.model_dump_json(indent=2))
@@ -448,26 +513,31 @@ def run_tech_review_cmd(
 # ---------------- Orquestração Completa e Aprendizado (Fases 5 e 6) ----------------
 @app.command("run-workflow")
 def run_workflow_cmd(
-    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="JSON da demanda (Jira ou simplificado)"),
+    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Arquivo da demanda (.json, .txt, .md ou .xml do Jira)"),
     repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional: se omitido, descobre via catálogo)"),
     model: str = typer.Option(None, help="Modelo do LLM (ex.: gemini-3.8-flash-medium no agy ou sonnet/opus no claude)"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     no_resume: bool = typer.Option(False, "--no-resume", help="Reexecutar desde o zero mesmo se houver checkpoint"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes do Tech Lead"),
+    skip_po: bool = typer.Option(False, "--skip-po", help="Pular o agente PO e converter critérios humanos diretamente em história (0 tokens)"),
+    parse_text: bool = typer.Option(False, "--parse-text", help="Normalizar arquivo .txt/.md livre via LLM caso falte estrutura explícita"),
+    tech_spec: Path | None = typer.Option(None, "--tech-spec", exists=True, dir_okay=False, help="Arquivo .md/.json com especificação técnica do Tech Lead humano"),
+    tech_lead_mode: str = typer.Option("design", "--tech-lead-mode", help="Atuação do Tech Lead: design, align (RAG + spec humana) ou skip"),
+    tech_design: Path | None = typer.Option(None, "--tech-design", exists=True, dir_okay=False, help="TechDesign JSON pronto para uso com --tech-lead-mode skip"),
     tech_review: bool = typer.Option(True, "--tech-review/--no-tech-review", help="Executar Code Review arquitetural do Tech Lead após os Devs"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
     json_output: bool = typer.Option(False, "--json", help="Exibir saída apenas como JSON bruto"),
 ) -> None:
     """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → Tech Lead Review → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
     from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
-    from squad.models import Demand
     from squad.workflow.orchestrator import run_squad_workflow
     from squad.workflow.report import format_terminal_summary
 
-    demand = Demand.from_jira(json.loads(demand_file.read_text(encoding="utf-8")))
-    repos = _resolve_repos_for_demand(demand, repo)
     llm = create_llm_provider(provider=provider, default_model=model)
+    demand = _load_demand_with_warnings(demand_file, llm=llm, parse_text=parse_text, quiet_warnings=json_output)
+    demand, tl_mode, tl_override = _prepare_human_inputs(demand, tech_spec, tech_lead_mode, tech_design)
+    repos = _resolve_repos_for_demand(demand, repo)
     all_ok = True
     weights = REVIEW_WORKFLOW_WEIGHTS if tech_review else DEFAULT_WORKFLOW_WEIGHTS
     for target_repo in repos:
@@ -494,6 +564,9 @@ def run_workflow_cmd(
                 review_po_output=review_po,
                 enable_tech_review=tech_review,
                 tracker=tracker,
+                skip_po=skip_po,
+                tech_lead_mode=tl_mode,  # type: ignore[arg-type]
+                tech_design_override=tl_override,
             ),
         )
         if json_output:

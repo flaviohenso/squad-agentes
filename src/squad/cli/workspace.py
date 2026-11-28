@@ -65,10 +65,15 @@ def list_cmd() -> None:
 
 @workspace_app.command("route")
 def route_cmd(
-    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Arquivo JSON da demanda"),
+    demand_file: Path = typer.Argument(..., exists=True, dir_okay=False, help="Arquivo da demanda (.json, .txt, .md ou .xml do Jira)"),
 ) -> None:
     """Analisa uma demanda e mostra quais projetos do catálogo são afetados (sem gastar tokens de LLM)."""
-    demand = Demand.from_jira(json.loads(demand_file.read_text(encoding="utf-8")))
+    from squad.workflow.intake import load_demand_file
+
+    loaded = load_demand_file(demand_file)
+    for w in loaded.warnings:
+        typer.secho(f"[Aviso Jira/Intake] {w}", fg=typer.colors.YELLOW)
+    demand = loaded.demand
     matches = route_demand(demand)
     if not matches:
         typer.secho("Nenhum projeto compatível encontrado para esta demanda.", fg=typer.colors.RED)

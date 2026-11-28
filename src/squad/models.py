@@ -6,6 +6,25 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+class ApiEndpoint(BaseModel):
+    method: str
+    path: str
+    summary: str
+    request: str = ""
+    response: str = ""
+    status_codes: list[str] = []
+
+
+class HumanTechSpec(BaseModel):
+    """Especificação técnica pré-definida por Tech Lead humano."""
+    approach: str = ""
+    api_contract: list[ApiEndpoint] = []
+    target_components: list[str] = []
+    data_model_changes: list[str] = []
+    constraints: list[str] = []
+    qa_notes: str = ""
+
+
 # ---------------- Demanda (entrada; pode vir do Jira) ----------------
 class Demand(BaseModel):
     key: str = "LOCAL-1"
@@ -16,16 +35,81 @@ class Demand(BaseModel):
     reporter: str = ""
     labels: list[str] = []
     acceptance_criteria: list[str] = []  # critérios já informados no Jira (se houver)
+    business_rules: list[str] = []
+    out_of_scope: list[str] = []
+    non_functional: list[str] = []
+    technical_spec: HumanTechSpec | str | None = None
     comments: list[str] = []
     links: list[str] = []
+    attachments: list[str] = []
 
     @classmethod
-    def from_jira(cls, issue: dict[str, Any]) -> "Demand":
+    def from_jira(
+        cls,
+        issue: dict[str, Any],
+        *,
+        acceptance_criteria_field: str | None = None,
+        tech_spec_field: str | None = None,
+    ) -> "Demand":
         """Aceita o JSON cru da API REST do Jira (GET /issue/{key}) ou o formato simplificado da Demand."""
         if "fields" not in issue:
             return cls.model_validate(issue)
         f = issue["fields"]
-        comments = [adf_to_text(c.get("body")) for c in (f.get("comment") or {}).get("comments", [])]
+
+        raw_comments = (f.get("comment") or {}).get("comments", [])
+        comments: list[str] = []
+        for c in raw_comments:
+            body = adf_to_text(c.get("body")).strip()
+            if not body:
+                continue
+            author = ((c.get("author") or {}).get("displayName") or "").strip()
+            created = str(c.get("created") or "")[:10]
+            prefix = " | ".join(p for p in (author, created) if p)
+            comments.append(f"[{prefix}] {body}" if prefix else body)
+
+        labels: list[str] = []
+        for lbl in f.get("labels") or []:
+            s = str(lbl).strip()
+            if s and s not in labels:
+                labels.append(s)
+        for comp in f.get("components") or []:
+            name = (comp.get("name") if isinstance(comp, dict) else str(comp)).strip()
+            if name and name not in labels:
+                labels.append(name)
+
+        links: list[str] = []
+        parent = f.get("parent")
+        if isinstance(parent, dict) and parent.get("key"):
+            p_sum = ((parent.get("fields") or {}).get("summary") or "").strip()
+            links.append(f"parent:{parent['key']}" + (f" ({p_sum})" if p_sum else ""))
+        for sub in f.get("subtasks") or []:
+            if isinstance(sub, dict) and sub.get("key"):
+                s_sum = ((sub.get("fields") or {}).get("summary") or "").strip()
+                links.append(f"subtask:{sub['key']}" + (f" ({s_sum})" if s_sum else ""))
+        for link in f.get("issuelinks") or []:
+            if not isinstance(link, dict):
+                continue
+            linked = link.get("outwardIssue") or link.get("inwardIssue")
+            if isinstance(linked, dict) and linked.get("key"):
+                l_sum = ((linked.get("fields") or {}).get("summary") or "").strip()
+                links.append(f"link:{linked['key']}" + (f" ({l_sum})" if l_sum else ""))
+
+        attachments = [
+            str(a.get("filename")).strip()
+            for a in (f.get("attachment") or [])
+            if isinstance(a, dict) and a.get("filename")
+        ]
+
+        ac_list: list[str] = []
+        if acceptance_criteria_field and acceptance_criteria_field in f and f[acceptance_criteria_field]:
+            ac_txt = adf_to_text(f[acceptance_criteria_field])
+            ac_list = [ln.lstrip("-* ").strip() for ln in ac_txt.splitlines() if ln.strip()]
+
+        tech_spec: str | None = None
+        if tech_spec_field and tech_spec_field in f and f[tech_spec_field]:
+            ts_txt = adf_to_text(f[tech_spec_field]).strip()
+            tech_spec = ts_txt or None
+
         return cls(
             key=issue.get("key", "JIRA-?"),
             title=f.get("summary") or "",
@@ -33,21 +117,72 @@ class Demand(BaseModel):
             issue_type=(f.get("issuetype") or {}).get("name", "Story"),
             priority=(f.get("priority") or {}).get("name", "Medium"),
             reporter=(f.get("reporter") or {}).get("displayName", ""),
-            labels=f.get("labels") or [],
-            comments=[c for c in comments if c],
+            labels=labels,
+            acceptance_criteria=ac_list,
+            technical_spec=tech_spec,
+            comments=comments,
+            links=links,
+            attachments=attachments,
         )
 
 
 def adf_to_text(node: Any) -> str:
-    """Converte o Atlassian Document Format (ou string) em texto simples."""
+    """Converte o Atlassian Document Format (ou string) em texto limpo preservando listas, tabelas e blocos de código."""
     if node is None:
         return ""
     if isinstance(node, str):
         return node
     if isinstance(node, list):
         return "".join(adf_to_text(n) for n in node)
-    text = node.get("text", "") if node.get("type") == "text" else adf_to_text(node.get("content"))
-    return text + ("\n" if node.get("type") in ("paragraph", "heading", "listItem", "codeBlock") else "")
+    if not isinstance(node, dict):
+        return str(node)
+
+    ntype = node.get("type", "")
+    attrs = node.get("attrs") or {}
+    children = node.get("content") or []
+
+    if ntype == "text":
+        return str(node.get("text", ""))
+    if ntype == "hardBreak":
+        return "\n"
+    if ntype == "mention":
+        return str(attrs.get("text") or attrs.get("displayName") or "")
+    if ntype == "inlineCard":
+        return str(attrs.get("url") or "")
+    if ntype == "bulletList":
+        lines = []
+        for item in children:
+            txt = adf_to_text(item).strip()
+            if txt:
+                first, *rest = txt.splitlines()
+                lines.append(f"- {first}")
+                lines.extend(f"  {r}" for r in rest)
+        return ("\n".join(lines) + "\n") if lines else ""
+    if ntype == "orderedList":
+        start = int(attrs.get("order", 1) or 1)
+        lines = []
+        for idx, item in enumerate(children, start):
+            txt = adf_to_text(item).strip()
+            if txt:
+                first, *rest = txt.splitlines()
+                lines.append(f"{idx}. {first}")
+                lines.extend(f"   {r}" for r in rest)
+        return ("\n".join(lines) + "\n") if lines else ""
+    if ntype == "table":
+        rows = [adf_to_text(r).strip() for r in children]
+        return ("\n".join(r for r in rows if r) + "\n") if rows else ""
+    if ntype == "tableRow":
+        cells = [adf_to_text(c).strip().replace("\n", " ") for c in children]
+        return " | ".join(cells) + "\n"
+    if ntype in ("tableCell", "tableHeader"):
+        return " ".join(adf_to_text(c).strip() for c in children if adf_to_text(c).strip())
+    if ntype == "codeBlock":
+        lang = str(attrs.get("language") or "").strip()
+        body = "".join(adf_to_text(c) for c in children).rstrip("\n")
+        return f"```{lang}\n{body}\n```\n"
+
+    text = "".join(adf_to_text(c) for c in children)
+    return text + ("\n" if ntype in ("paragraph", "heading", "listItem", "blockquote", "panel") else "")
 
 
 # ---------------- PO → saída do refinamento ----------------
@@ -80,9 +215,11 @@ class RefinedStory(BaseModel):
 
 # ---------------- Tech Lead → desenho técnico ----------------
 class TechLeadInput(BaseModel):
-    """Entrada do Tech Lead: a história refinada pelo PO (+ contexto da demanda)."""
+    """Entrada do Tech Lead: história refinada (+ especificação técnica humana opcional)."""
     story: RefinedStory
     priority: str = "Medium"
+    human_spec: HumanTechSpec | str | None = None
+    mode: Literal["design", "align"] = "design"
 
 
 class Component(BaseModel):
@@ -90,15 +227,6 @@ class Component(BaseModel):
     layer: Literal["controller", "service", "repository", "entity", "dto", "config", "migration", "other"]
     change: Literal["new", "modify"]
     description: str
-
-
-class ApiEndpoint(BaseModel):
-    method: str
-    path: str
-    summary: str
-    request: str = ""
-    response: str = ""
-    status_codes: list[str] = []
 
 
 class DevTask(BaseModel):
@@ -157,10 +285,45 @@ class DevInput(BaseModel):
     branch_name: str = ""
 
 
+class TextEdit(BaseModel):
+    """Bloco cirúrgico Search/Replace para modificar arquivo existente sem reescrevê-lo por completo."""
+    search: str = Field(min_length=1, description="Trecho exato e único do arquivo atual (com 2-3 linhas de contexto)")
+    replace: str = Field(default="", description="Novo trecho que substituirá `search` (vazio para remover)")
+
+
 class FileChange(BaseModel):
     path: str = Field(description="Caminho relativo à raiz do repositório (ex.: src/main/java/...)")
     action: Literal["create", "modify", "delete"] = "modify"
-    content: str = Field(default="", description="Conteúdo completo e compilável do arquivo (vazio se delete)")
+    content: str = Field(
+        default="",
+        description="Conteúdo completo e compilável (obrigatório em `create`; em `modify`, prefira `edits` ou `patch`)",
+    )
+    edits: list[TextEdit] = Field(
+        default_factory=list,
+        description="Lista ordenada de blocos `search` -> `replace` para `action == 'modify'`",
+    )
+    patch: str = Field(
+        default="",
+        description="Opcional: diff unificado tolerante para `action == 'modify'` (use apenas se não usar `edits`)",
+    )
+
+    @model_validator(mode="after")
+    def _validate_change_payload(self) -> "FileChange":
+        has_content = bool(self.content)
+        has_edits = bool(self.edits)
+        has_patch = bool(self.patch and self.patch.strip())
+        if self.action == "create":
+            if not has_content:
+                raise ValueError("`content` é obrigatório quando `action == 'create'`")
+            if has_edits or has_patch:
+                raise ValueError("`edits`/`patch` não devem ser usados com `action == 'create'`")
+        elif self.action == "modify":
+            if not (has_content or has_edits or has_patch):
+                raise ValueError("`modify` exige `edits`, `patch` ou `content` preenchido")
+        elif self.action == "delete":
+            if has_content or has_edits or has_patch:
+                raise ValueError("`delete` não deve preencher `content`, `edits` nem `patch`")
+        return self
 
 
 # ---------------- Impedimentos & Escalonamento ----------------

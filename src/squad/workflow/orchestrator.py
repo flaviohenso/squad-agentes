@@ -8,7 +8,7 @@ import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 
 from pydantic import BaseModel
 
@@ -17,7 +17,7 @@ from squad.agents.po.agent import POAgent
 from squad.agents.po_acceptor.agent import POAcceptorAgent
 from squad.agents.qa_explorer.agent import QAExplorerAgent
 from squad.agents.qa_tester.agent import QATesterAgent
-from squad.agents.techlead.agent import TechLeadAgent
+from squad.agents.techlead.agent import TechLeadAgent, validate_tech_design
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver, Decision
 from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
@@ -51,6 +51,7 @@ from squad.models import (
 from squad.rag.curator import curate_demand_knowledge
 from squad.rag.indexer import db_path_for, index_repo
 from squad.workflow.development import execute_dev_waves
+from squad.workflow.intake import prepare_skipped_po_story, resolve_effective_tech_lead_mode
 from squad.workflow.report import (
     StepExecutionRecord,
     generate_delivery_report,
@@ -210,6 +211,9 @@ def run_squad_workflow(
     out_dir: Path | None = None,
     gitflow: GitFlowManager | None = None,
     tracker: ProgressTracker | None = None,
+    skip_po: bool = False,
+    tech_lead_mode: Literal["design", "align", "skip"] = "design",
+    tech_design_override: TechDesign | None = None,
 ) -> SquadWorkflowResult:
     """Executa o grafo completo da Squad com paralelismo em worktrees, escalonamento de impedimentos e loop QA↔Dev."""
     repo = Path(repo).resolve()
@@ -272,7 +276,7 @@ def run_squad_workflow(
         finalize_report()
         return wf
 
-    # 1. PO Refinamento (mantém gate humano de aprovação)
+    # 1. PO Refinamento (ou conversão determinística com --skip-po)
     story_file = out / "01_refined_story.json"
     if resume and story_file.exists():
         story = RefinedStory.model_validate_json(story_file.read_text(encoding="utf-8"))
@@ -285,6 +289,33 @@ def run_squad_workflow(
                 role="Product Owner (Refinamento)",
                 status="resumed",
                 summary=f"Retomado do checkpoint ({len(story.acceptance_criteria)} critérios Gherkin).",
+                artifact=str(story_file),
+            )
+        )
+    elif skip_po:
+        story_obj, po_arts, po_gaps = prepare_skipped_po_story(demand, repo, out, active_tracker)
+        for a in po_arts:
+            if a not in wf.artifacts:
+                wf.artifacts.append(a)
+        if story_obj is None:
+            blk = AgentResult(agent="po-refiner", status=Status.BLOCKED, gaps=po_gaps)
+            wf.steps.append(
+                StepExecutionRecord(
+                    agent="po-refiner",
+                    role="Product Owner (Refinamento)",
+                    status="blocked",
+                    summary="Entrada insuficiente para --skip-po.",
+                    errors=po_gaps,
+                )
+            )
+            return fail(blk, "01_po-refiner_blocked.json", "Product Owner (Refinamento)")
+        story = story_obj
+        wf.steps.append(
+            StepExecutionRecord(
+                agent="po",
+                role="Product Owner (Refinamento)",
+                status="skipped",
+                summary=f"Pulado (--skip-po): {len(story.acceptance_criteria)} critério(s) importado(s) da especificação humana.",
                 artifact=str(story_file),
             )
         )
@@ -421,8 +452,13 @@ def run_squad_workflow(
                 )
             )
 
-        # 2. Tech Lead (Desenho Técnico — mantém gate humano de aprovação)
+        # Garante índice RAG antes da validação/atuação do Tech Lead
+        if not db_path_for(repo).exists():
+            index_repo(repo)
+
+        # 2. Tech Lead (Desenho Técnico, Alinhamento RAG ou Skip c/ TechDesign pronto)
         design_file = out / "02_tech_design.json"
+        effective_tl_mode = resolve_effective_tech_lead_mode(demand, tech_lead_mode, tech_design_override)
         if resume and not need_branch_reset and design_file.exists():
             design = TechDesign.model_validate_json(design_file.read_text(encoding="utf-8"))
             wf.artifacts.append(str(design_file))
@@ -437,11 +473,49 @@ def run_squad_workflow(
                     artifact=str(design_file),
                 )
             )
+        elif effective_tl_mode == "skip":
+            if tech_design_override is None:
+                blk_tl = AgentResult(
+                    agent="tech-lead",
+                    status=Status.BLOCKED,
+                    gaps=["Modo `--tech-lead-mode skip` exige `--tech-design <arquivo.json>` (ou checkpoint `02_tech_design.json`)."],
+                )
+                active_tracker.set_pipeline_stage("tech-lead", "blocked")
+                return fail(blk_tl, "02_tech-lead_blocked.json", "Tech Lead (Arquitetura)")
+            val_errors, val_warnings = validate_tech_design(tech_design_override, story, repo)
+            if val_errors:
+                blk_tl = AgentResult(agent="tech-lead", status=Status.BLOCKED, gaps=val_errors)
+                active_tracker.set_pipeline_stage("tech-lead", "blocked")
+                return fail(blk_tl, "02_tech-lead_blocked.json", "Tech Lead (Arquitetura)")
+            design = tech_design_override
+            art = _save(out, "02_tech_design.json", design)
+            tl_rep = generate_tech_design_report(repo, demand.key, design, story=story, warnings=val_warnings)
+            wf.artifacts.append(art)
+            wf.artifacts.append(str(tl_rep))
+            active_tracker.set_pipeline_stage("tech-lead", "skipped")
+            active_tracker.update_agent("tech-lead", role="Tech Lead (desenho técnico)", status="skipped", phase="Especificação técnica fornecida", percent=100)
+            active_tracker.add_event("tech-lead", f"TechDesign fornecido validado ({len(design.tasks)} tarefa(s)).", level="info")
+            wf.steps.append(
+                StepExecutionRecord(
+                    agent="tech-lead",
+                    role="Tech Lead (Arquitetura)",
+                    status="skipped",
+                    summary=f"Pulado (TechDesign fornecido): {len(design.tasks)} tarefas de Dev.",
+                    artifact=art,
+                )
+            )
         else:
             t0 = time.perf_counter()
             active_tracker.set_pipeline_stage("tech-lead", "running")
             tl_agent = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker)
-            tl_res = tl_agent.run(TechLeadInput(story=story, priority=demand.priority))
+            tl_res = tl_agent.run(
+                TechLeadInput(
+                    story=story,
+                    priority=demand.priority,
+                    human_spec=demand.technical_spec,
+                    mode=effective_tl_mode,
+                )
+            )
             dt = time.perf_counter() - t0
             account(tl_res)
             if tl_res.status != Status.DONE or tl_res.output is None:
@@ -468,7 +542,7 @@ def run_squad_workflow(
             wf.steps.append(
                 StepExecutionRecord(
                     agent=tl_res.agent,
-                    role="Tech Lead (Arquitetura)",
+                    role="Tech Lead (Arquitetura)" if effective_tl_mode == "design" else "Tech Lead (Alinhamento RAG)",
                     status="done",
                     summary=f"{len(design.api_contract)} endpoint(s) no contrato, {len(design.tasks)} tarefas de Dev e {len(design.adrs)} ADR(s).",
                     duration_seconds=dt,
