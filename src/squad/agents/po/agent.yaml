@@ -7,6 +7,8 @@ skills:
     mode: always
   - name: acceptance-criteria
     mode: always
+  - name: api-product-discovery
+    mode: always
 readiness_checklist:
   - A demanda explica o problema ou objetivo de negócio (o "porquê"), não apenas a solução
   - É possível identificar quem se beneficia (consumidor/persona da API)

@@ -9,6 +9,12 @@ skills:
     mode: always
   - name: adr-writing
     mode: always
+  - name: api-security-owasp
+    mode: always
+  - name: database-migration-and-jpa
+    mode: trigger
+  - name: resilience-and-observability
+    mode: trigger
   - name: java-design-patterns-reviewer
     mode: trigger
     triggers: [padrão, pattern, strategy, factory, refator, acoplamento, refactor]

@@ -5,6 +5,8 @@ require_approval: true
 skills:
   - name: acceptance-criteria
     mode: always
+  - name: release-notes-authoring
+    mode: always
 readiness_checklist:
   - O relatório de QA (qa_report) está concluído e aprovado pelos QAs (verdict == approved)
   - Há avaliação dos cenários de teste com evidências

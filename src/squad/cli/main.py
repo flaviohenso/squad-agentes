@@ -160,6 +160,7 @@ def run_demand(
     repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional: se omitido, descobre via catálogo)"),
     model: str = typer.Option(None, help="Modelo do LLM para os agentes"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+    review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes de ir ao Tech Lead"),
 ) -> None:
     """Executa Demanda → PO → Tech Lead (descobre automaticamente os projetos afetados se --repo for omitido)."""
     from squad.models import Demand
@@ -170,7 +171,7 @@ def run_demand(
     llm = create_llm_provider(provider=provider, default_model=model)
     all_ok = True
     for target_repo in repos:
-        res = run_refinement(demand, target_repo, llm, CLIApprover())
+        res = run_refinement(demand, target_repo, llm, CLIApprover(), review_po_output=review_po)
         typer.echo(res.model_dump_json(indent=2))
         if res.status != "done":
             all_ok = False
@@ -263,6 +264,9 @@ def _handle_answer_or_resolve(
         story.business_rules.append(f"Decisão de Produto — {story.open_questions[i]} → {answer.strip()}")
     story.open_questions = [q for i, q in enumerate(story.open_questions) if i not in idx]
     story_file.write_text(story.model_dump_json(indent=2), encoding="utf-8")
+    from squad.workflow.report import generate_po_refinement_report
+
+    generate_po_refinement_report(target_repo, demand_key, story=story)
 
     for stale in story_file.parent.glob("*_blocked.json"):
         stale.unlink()
@@ -321,6 +325,41 @@ def run_qa(
     raise typer.Exit(0 if flow.status == "done" else 1)
 
 
+@app.command("run-tech-review")
+def run_tech_review_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda (ex.: CLI-25)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+    model: str = typer.Option(None, help="Modelo do LLM para o Tech Lead"),
+    provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
+) -> None:
+    """Executa o Code Review arquitetural do Tech Lead sobre as alterações entregues pelos Devs."""
+    from squad.agents.techlead.agent import TechLeadAgent
+    from squad.models import DevOutput, RefinedStory, TechDesign, TechReviewInput
+    from squad.workflow.report import generate_tech_review_report
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    base = target_repo / ".squad" / "demands" / demand_key
+    story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
+    design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
+    dev_outputs = [
+        DevOutput.model_validate_json(p.read_text(encoding="utf-8"))
+        for p in sorted(base.glob("03_dev-*.json"))
+        if not any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "_impeded.json", "summary.json"))
+    ]
+    llm = create_llm_provider(provider=provider, default_model=model)
+    res = TechLeadAgent(llm, CLIApprover(), repo=target_repo).review_code(
+        TechReviewInput(demand_key=demand_key, story=story, design=design, dev_outputs=dev_outputs)
+    )
+    if res.status != Status.DONE or res.output is None:
+        typer.echo(res.model_dump_json(indent=2))
+        raise typer.Exit(1)
+    (base / "03_tech_review.json").write_text(res.output.model_dump_json(indent=2), encoding="utf-8")
+    rep_md = generate_tech_review_report(target_repo, demand_key, res.output)
+    typer.echo(res.output.model_dump_json(indent=2))
+    typer.echo(f"\nRelatório salvo em: {rep_md}")
+    raise typer.Exit(0 if res.output.verdict == "approved" else 1)
+
+
 # ---------------- Orquestração Completa e Aprendizado (Fases 5 e 6) ----------------
 @app.command("run-workflow")
 def run_workflow_cmd(
@@ -330,9 +369,11 @@ def run_workflow_cmd(
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     no_resume: bool = typer.Option(False, "--no-resume", help="Reexecutar desde o zero mesmo se houver checkpoint"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
+    review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes do Tech Lead"),
+    tech_review: bool = typer.Option(True, "--tech-review/--no-tech-review", help="Executar Code Review arquitetural do Tech Lead após os Devs"),
     json_output: bool = typer.Option(False, "--json", help="Exibir saída apenas como JSON bruto"),
 ) -> None:
-    """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
+    """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → Tech Lead Review → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
     from squad.models import Demand
     from squad.workflow.orchestrator import run_squad_workflow
     from squad.workflow.report import format_terminal_summary
@@ -342,7 +383,16 @@ def run_workflow_cmd(
     llm = create_llm_provider(provider=provider, default_model=model)
     all_ok = True
     for target_repo in repos:
-        wf = run_squad_workflow(demand, target_repo, llm, CLIApprover(), run_build=not no_build, resume=not no_resume)
+        wf = run_squad_workflow(
+            demand,
+            target_repo,
+            llm,
+            CLIApprover(),
+            run_build=not no_build,
+            resume=not no_resume,
+            review_po_output=review_po,
+            enable_tech_review=tech_review,
+        )
         if json_output:
             typer.echo(wf.model_dump_json(indent=2))
         else:

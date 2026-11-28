@@ -10,7 +10,7 @@ from .store import Store
 
 
 def build_context(repo: str | Path, query: str, *, max_chars: int = 12000, k: int = 6,
-                  map_chars: int = 4000, snippet_chars: int = 700) -> str:
+                  map_chars: int = 4000, snippet_chars: int = 700, include_tests: bool = False) -> str:
     """Contexto em 2 estágios, dentro de `max_chars`:
     1. visão geral barata (perfil + memória aprendida + mapa); 2. só os trechos e o impacto do que a consulta tocar."""
     repo = Path(repo).resolve()
@@ -25,6 +25,10 @@ def build_context(repo: str | Path, query: str, *, max_chars: int = 12000, k: in
         kb = read_knowledge_summary(repo, max_chars=2000)
         if kb:
             parts.append("### Aprendizado de demandas anteriores (L2/L4/L5)\n" + kb)
+        if mem_hits:
+            extra_mem = [f"- **{r['title']}**: {r['body']}" for r in mem_hits if not kb or r["fqn"] not in kb]
+            if extra_mem:
+                parts.append("### Memórias relevantes de demandas anteriores\n" + "\n".join(extra_mem))
         parts.append("### Mapa do repositório\n" + build_repo_map(repo, map_chars))
         if hits:
             snippets = []
@@ -36,7 +40,7 @@ def build_context(repo: str | Path, query: str, *, max_chars: int = 12000, k: in
                                          if r["kind"] in ("type", "method")))[:3]
             impact_lines = []
             for c in classes:
-                affected = store.impact(c, max_depth=2)
+                affected = store.impact(c, max_depth=2, include_tests=include_tests)
                 if affected:
                     impact_lines.append(f"- Mudar `{c}` afeta: " + ", ".join(
                         f"{fqn.rsplit('.', 1)[-1]}[{st}](nível {d})" for d, fqn, st in affected))

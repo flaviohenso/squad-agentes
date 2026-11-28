@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,6 +84,9 @@ def _index_java(store: Store, rel: str, text: str, is_test: bool) -> None:
             store.add_edge(t.fqn, dst, "extends", rel)
         for dst in t.implements:
             store.add_edge(t.fqn, dst, "implements", rel)
+        for a in t.annotations:
+            for cls_ref in re.findall(r"\b([A-Z]\w+)\.class\b", a.args):
+                store.add_edge(t.fqn, cls_ref, "uses", rel)
         for f in t.fields:
             for dst in f.refs:
                 store.add_edge(t.fqn, dst, "depends_on", rel)

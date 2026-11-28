@@ -4,6 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from enum import Enum
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
@@ -41,6 +42,10 @@ class Approver(ABC):
     def resolve_impediment(self, report: HumanImpedimentReport) -> str | None:
         """Apresenta o relatório detalhado de impedimento ao humano e aguarda solução (None = pausar)."""
         return None
+
+    def review_report(self, title: str, report_path: str | Path, summary_lines: list[str]) -> ApprovalResult:
+        """Gate opcional pós-geração de relatório de um agente. Padrão: aprova automaticamente."""
+        return ApprovalResult(decision=Decision.APPROVE)
 
 
 class AutoApprover(Approver):
@@ -132,3 +137,19 @@ class CLIApprover(Approver):
         if not ans or ans.lower() in ("p", "pausar", "pause", "sair"):
             return None
         return ans
+
+    def review_report(self, title: str, report_path: str | Path, summary_lines: list[str]) -> ApprovalResult:
+        import typer
+
+        typer.secho(f"\n=== Revisão do Relatório · {title} ===", bold=True)
+        for line in summary_lines:
+            typer.echo(f"  • {line}")
+        typer.echo(f"  📄 Relatório salvo em: {report_path}")
+        while True:
+            ans = typer.prompt("Prosseguir com este entregável? [a]provar / [e]ditar / [r]ejeitar").strip().lower()
+            if ans in ("a", "aprovar", "y", "s"):
+                return ApprovalResult(decision=Decision.APPROVE)
+            if ans in ("r", "rejeitar", "n"):
+                return ApprovalResult(decision=Decision.REJECT, feedback=typer.prompt("Motivo", default=""))
+            if ans in ("e", "editar"):
+                return ApprovalResult(decision=Decision.EDIT, feedback=typer.prompt("Ajustes solicitados"))

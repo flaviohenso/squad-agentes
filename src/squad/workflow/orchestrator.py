@@ -19,7 +19,7 @@ from squad.agents.qa_explorer.agent import QAExplorerAgent
 from squad.agents.qa_tester.agent import QATesterAgent
 from squad.agents.techlead.agent import TechLeadAgent
 from squad.core.agent import AgentResult, Status, Usage
-from squad.core.approval import Approver
+from squad.core.approval import Approver, Decision
 from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
@@ -42,12 +42,22 @@ from squad.models import (
     TechDesign,
     TechLeadImpedimentInput,
     TechLeadInput,
+    TechReviewFinding,
+    TechReviewInput,
+    TechReviewReport,
     TestPlan,
 )
 from squad.rag.curator import curate_demand_knowledge
 from squad.rag.indexer import db_path_for, index_repo
 from squad.workflow.development import execute_dev_waves
-from squad.workflow.report import StepExecutionRecord, generate_delivery_report
+from squad.workflow.report import (
+    StepExecutionRecord,
+    generate_delivery_report,
+    generate_po_acceptance_report,
+    generate_po_refinement_report,
+    generate_tech_design_report,
+    generate_tech_review_report,
+)
 
 
 class SquadWorkflowResult(BaseModel):
@@ -138,19 +148,41 @@ def _write_human_impediment_markdown(imp_dir: Path, report: HumanImpedimentRepor
     return md_path
 
 
+def _archfix_task_from_findings(findings: list[TechReviewFinding], cycle: int, all_criteria_ids: list[str]) -> DevTask:
+    desc_lines = [
+        f"- [{f.id} | {f.severity} | {f.category}] {f.title}: {f.description} (Recomendação: {f.recommendation})"
+        for f in findings
+    ]
+    hints = [f.file_hint for f in findings if f.file_hint]
+    return DevTask(
+        id=f"ARCHFIX-{cycle}",
+        title=f"Ajustes arquiteturais apontados pelo Tech Lead (ciclo {cycle})",
+        description="Aplicar as seguintes correções apontadas no Code Review do Tech Lead:\n" + "\n".join(desc_lines),
+        layer="other",
+        depends_on=[],
+        parallelizable=False,
+        covers_criteria=all_criteria_ids,
+        files_hint=hints,
+    )
+
+
 def _invalidate_downstream_checkpoints(out: Path) -> None:
     """Remove artefatos derivados após revisão de história para reiniciar o ciclo limpo a partir do Tech Lead."""
     for name in (
         "02_tech_design.json",
+        "02_TECH_DESIGN_REPORT.md",
         "03_dev_summary.json",
+        "03_tech_review.json",
+        "03_TECH_REVIEW_REPORT.md",
         "04_test_plan.json",
         "05_qa_report.json",
         "06_po_acceptance.json",
+        "06_PO_ACCEPTANCE_REPORT.md",
     ):
         p = out / name
         if p.is_file():
             p.unlink()
-    for pattern in ("02_tech-lead_*.json", "03_dev-*.json", "04_qa-explorer_*.json", "05_qa-tester_*.json", "06_po-acceptor_*.json"):
+    for pattern in ("02_tech-lead_*.json", "03_dev-*.json", "03_tech-lead-review_*.json", "04_qa-explorer_*.json", "05_qa-tester_*.json", "06_po-acceptor_*.json"):
         for f in out.glob(pattern):
             if f.is_file():
                 f.unlink()
@@ -170,6 +202,9 @@ def run_squad_workflow(
     max_qa_loops: int = 3,
     max_impediment_cycles: int = 3,
     parallel_explore_and_dev: bool = True,
+    review_po_output: bool = False,
+    enable_tech_review: bool = False,
+    max_tech_review_loops: int = 1,
     on_Complete_hook: Callable[[SquadWorkflowResult], None] | None = None,
     out_dir: Path | None = None,
     gitflow: GitFlowManager | None = None,
@@ -239,10 +274,13 @@ def run_squad_workflow(
         )
     else:
         t0 = time.perf_counter()
-        po_res = POAgent(llm, approver).run(demand)
+        po_agent = POAgent(llm, approver, repo=repo)
+        po_res = po_agent.run(demand)
         dt = time.perf_counter() - t0
         account(po_res)
         if po_res.status != Status.DONE or po_res.output is None:
+            po_rep = generate_po_refinement_report(repo, demand.key, story=None, demand=demand, gaps=po_res.gaps)
+            wf.artifacts.append(str(po_rep))
             wf.steps.append(
                 StepExecutionRecord(
                     agent=po_res.agent,
@@ -257,8 +295,34 @@ def run_squad_workflow(
             )
             return fail(po_res, f"01_{po_res.agent}_{po_res.status.value}.json", "Product Owner (Refinamento)")
         story = po_res.output
+        if review_po_output:
+            po_rep = generate_po_refinement_report(repo, demand.key, story=story, demand=demand)
+            rev = approver.review_report(
+                f"PO Refiner · {demand.key}",
+                po_rep,
+                [
+                    f"Resumo: {story.summary}",
+                    f"Critérios Gherkin: {len(story.acceptance_criteria)} | Perguntas em aberto: {len(story.open_questions)}",
+                ],
+            )
+            if rev.decision == Decision.REJECT:
+                rej_res = AgentResult(agent=po_res.agent, status=Status.REJECTED, feedback=rev.feedback or "Rejeitado na revisão pós-PO", usage=po_res.usage)
+                return fail(rej_res, f"01_{po_res.agent}_rejected.json", "Product Owner (Refinamento)")
+            if rev.decision == Decision.EDIT and rev.feedback:
+                extra_usage = Usage()
+                edited_story, edit_errs = po_agent.execute(demand, rev.feedback, extra_usage)
+                wf.usage.input_tokens += extra_usage.input_tokens
+                wf.usage.output_tokens += extra_usage.output_tokens
+                wf.usage.cost_usd += extra_usage.cost_usd
+                if edited_story is None:
+                    err_r = AgentResult(agent=po_res.agent, status=Status.FAILED, gaps=edit_errs, usage=extra_usage)
+                    return fail(err_r, f"01_{po_res.agent}_failed.json", "Product Owner (Refinamento)")
+                story = edited_story  # type: ignore[assignment]
+
         art = _save(out, "01_refined_story.json", story)
+        po_rep = generate_po_refinement_report(repo, demand.key, story=story, demand=demand)
         wf.artifacts.append(art)
+        wf.artifacts.append(str(po_rep))
         wf.steps.append(
             StepExecutionRecord(
                 agent=po_res.agent,
@@ -296,7 +360,7 @@ def run_squad_workflow(
                 _save(imp_dir, "pending_human.json", pending)
 
             t0_rev = time.perf_counter()
-            rev_res = POAgent(llm, approver).revise_story(
+            rev_res = POAgent(llm, approver, repo=repo).revise_story(
                 POReviseStoryInput(
                     demand=demand,
                     current_story=story,
@@ -315,6 +379,7 @@ def run_squad_workflow(
             story = rev_res.output
             art_rev = _save(out, "01_refined_story.json", story)
             wf.artifacts.append(art_rev)
+            wf.artifacts.append(str(generate_po_refinement_report(repo, demand.key, story=story, demand=demand)))
             _save(imp_dir, f"{pending.impediment_id}_resolved.json", pending)
             pending_file.unlink(missing_ok=True)
             _invalidate_downstream_checkpoints(out)
@@ -350,7 +415,8 @@ def run_squad_workflow(
             )
         else:
             t0 = time.perf_counter()
-            tl_res = TechLeadAgent(llm, approver, repo=repo).run(TechLeadInput(story=story, priority=demand.priority))
+            tl_agent = TechLeadAgent(llm, approver, repo=repo)
+            tl_res = tl_agent.run(TechLeadInput(story=story, priority=demand.priority))
             dt = time.perf_counter() - t0
             account(tl_res)
             if tl_res.status != Status.DONE or tl_res.output is None:
@@ -369,7 +435,9 @@ def run_squad_workflow(
                 return fail(tl_res, f"02_{tl_res.agent}_{tl_res.status.value}.json", "Tech Lead (Arquitetura)")
             design = tl_res.output
             art = _save(out, "02_tech_design.json", design)
+            tl_rep = generate_tech_design_report(repo, demand.key, design, story=story, warnings=tl_agent.last_warnings)
             wf.artifacts.append(art)
+            wf.artifacts.append(str(tl_rep))
             wf.steps.append(
                 StepExecutionRecord(
                     agent=tl_res.agent,
@@ -590,6 +658,7 @@ def run_squad_workflow(
                 design = tl_resolution.updated_design
                 art_new_design = _save(out, "02_tech_design.json", design)
                 wf.artifacts.append(art_new_design)
+                wf.artifacts.append(str(generate_tech_design_report(repo, demand.key, design, story=story)))
                 wf.steps.append(
                     StepExecutionRecord(
                         agent="tech-lead",
@@ -630,7 +699,7 @@ def run_squad_workflow(
 
             # Nível 2: PO analisa se consegue resolver ou precisa de decisão humana
             t0_po_imp = time.perf_counter()
-            po_imp_res = POAgent(llm, approver).analyze_impediment(
+            po_imp_res = POAgent(llm, approver, repo=repo).analyze_impediment(
                 POImpedimentInput(
                     demand=demand,
                     story=story,
@@ -653,6 +722,7 @@ def run_squad_workflow(
                 story = po_resolution.revised_story
                 art_story_rev = _save(out, "01_refined_story.json", story)
                 wf.artifacts.append(art_story_rev)
+                wf.artifacts.append(str(generate_po_refinement_report(repo, demand.key, story=story, demand=demand)))
                 wf.steps.append(
                     StepExecutionRecord(
                         agent="po",
@@ -719,7 +789,7 @@ def run_squad_workflow(
             pending_file.unlink(missing_ok=True)
 
             t0_rev = time.perf_counter()
-            rev_res = POAgent(llm, approver).revise_story(
+            rev_res = POAgent(llm, approver, repo=repo).revise_story(
                 POReviseStoryInput(
                     demand=demand,
                     current_story=story,
@@ -738,6 +808,7 @@ def run_squad_workflow(
             story = rev_res.output
             art_story_rev = _save(out, "01_refined_story.json", story)
             wf.artifacts.append(art_story_rev)
+            wf.artifacts.append(str(generate_po_refinement_report(repo, demand.key, story=story, demand=demand)))
             wf.steps.append(
                 StepExecutionRecord(
                     agent="po",
@@ -763,6 +834,101 @@ def run_squad_workflow(
     assert branch_info is not None
     assert test_plan is not None
     ac_by_id = {ac.id: ac for ac in story.acceptance_criteria}
+
+    # 3.5 Code Review Arquitetural opcional pelo Tech Lead (antes do QA Tester)
+    if enable_tech_review:
+        rev_file = out / "03_tech_review.json"
+        tech_review: TechReviewReport | None = None
+        if resume and rev_file.exists():
+            loaded_rev = TechReviewReport.model_validate_json(rev_file.read_text(encoding="utf-8"))
+            if loaded_rev.verdict == "approved":
+                tech_review = loaded_rev
+                wf.artifacts.append(str(rev_file))
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="tech-lead-review",
+                        role="Tech Lead (Code Review)",
+                        status="resumed",
+                        summary=f"Retomado do checkpoint (Veredito: APPROVED, {len(loaded_rev.findings)} achado(s)).",
+                        artifact=str(rev_file),
+                    )
+                )
+
+        if tech_review is None:
+            for rev_cycle in range(1, max_tech_review_loops + 2):
+                t0_rev = time.perf_counter()
+                tl_rev_res = TechLeadAgent(llm, approver, repo=repo).review_code(
+                    TechReviewInput(
+                        demand_key=design.demand_key,
+                        story=story,
+                        design=design,
+                        dev_outputs=dev_outputs,
+                    )
+                )
+                dt_rev = time.perf_counter() - t0_rev
+                account(tl_rev_res)
+                if tl_rev_res.status != Status.DONE or tl_rev_res.output is None:
+                    return fail(tl_rev_res, f"03_tech-lead-review_{tl_rev_res.status.value}.json", "Tech Lead (Code Review)")
+                tech_review = tl_rev_res.output
+                art_rev_json = _save(out, "03_tech_review.json", tech_review)
+                art_rev_md = generate_tech_review_report(repo, demand.key, tech_review)
+                if art_rev_json not in wf.artifacts:
+                    wf.artifacts.append(art_rev_json)
+                if str(art_rev_md) not in wf.artifacts:
+                    wf.artifacts.append(str(art_rev_md))
+                wf.steps.append(
+                    StepExecutionRecord(
+                        agent="tech-lead-review" if rev_cycle == 1 else f"tech-lead-review-c{rev_cycle}",
+                        role="Tech Lead (Code Review)",
+                        status="done" if tech_review.verdict == "approved" else "failed",
+                        summary=f"Veredito: {tech_review.verdict.upper()} | {len(tech_review.findings)} achado(s).",
+                        duration_seconds=dt_rev,
+                        input_tokens=tl_rev_res.usage.input_tokens,
+                        output_tokens=tl_rev_res.usage.output_tokens,
+                        artifact=art_rev_json,
+                        errors=[f"{f.id} [{f.severity}]: {f.title}" for f in tech_review.findings] if tech_review.verdict != "approved" else [],
+                    )
+                )
+                if tech_review.verdict == "approved":
+                    break
+                if rev_cycle > max_tech_review_loops:
+                    wf.status = "tech-lead-review:changes_requested"
+                    wf.stopped_at = "tech-lead-review"
+                    wf.gaps = [f"{f.id} [{f.severity}]: {f.title}" for f in tech_review.findings] or [tech_review.summary]
+                    finalize_report()
+                    return wf
+
+                arch_task = _archfix_task_from_findings(tech_review.findings, rev_cycle, list(ac_by_id.keys()))
+                arch_exec = execute_dev_waves(
+                    story=story,
+                    design=design,
+                    repo=repo,
+                    llm=llm,
+                    approver=approver,
+                    branch_info=branch_info,
+                    gitflow=gf,
+                    out_dir=out,
+                    tasks=[arch_task],
+                    builder=builder,
+                    run_build=run_build,
+                    resume=False,
+                )
+                wf.usage.input_tokens += arch_exec.usage.input_tokens
+                wf.usage.output_tokens += arch_exec.usage.output_tokens
+                wf.usage.cost_usd += arch_exec.usage.cost_usd
+                for a in arch_exec.artifacts:
+                    if a not in wf.artifacts:
+                        wf.artifacts.append(a)
+                if arch_exec.error_result is not None or not arch_exec.outputs:
+                    err_r = arch_exec.error_result or (
+                        arch_exec.impeded_results[0]
+                        if arch_exec.impeded_results
+                        else AgentResult(agent=f"dev-archfix-{rev_cycle}", status=Status.FAILED, gaps=["Falha ao aplicar ajustes do Code Review"])
+                    )
+                    wf.steps.extend(arch_exec.steps)
+                    return fail(err_r, f"03_dev-archfix-{rev_cycle}_{err_r.status.value}.json", f"Engenheiro de Software (Archfix {rev_cycle})")
+                dev_outputs.extend(arch_exec.outputs)
+                wf.steps.extend(arch_exec.steps)
 
     # 4. Join → QA Tester (inicia SOMENTE após todas as branches de Dev mergeadas na branch da demanda)
     qa_report: QAReport | None = None
@@ -902,7 +1068,14 @@ def run_squad_workflow(
     else:
         t0 = time.perf_counter()
         acc_res = POAcceptorAgent(llm, approver).run(
-            POAcceptInput(demand_key=design.demand_key, story=story, qa_report=qa_report)
+            POAcceptInput(
+                demand_key=design.demand_key,
+                story=story,
+                qa_report=qa_report,
+                api_contract=design.api_contract,
+                breaking_changes=design.breaking_changes,
+                assumptions_resolution=design.assumptions_resolution,
+            )
         )
         dt = time.perf_counter() - t0
         account(acc_res)
@@ -922,7 +1095,9 @@ def run_squad_workflow(
             return fail(acc_res, f"06_po-acceptor_{acc_res.status.value}.json", "Product Owner (Aceite Final)")
         acceptance = acc_res.output
         art = _save(out, "06_po_acceptance.json", acceptance)
+        acc_rep = generate_po_acceptance_report(repo, demand.key, acceptance, story=story, design=design, qa_report=qa_report)
         wf.artifacts.append(art)
+        wf.artifacts.append(str(acc_rep))
         met_cnt = sum(1 for c in acceptance.criteria_evaluation if c.met)
         wf.steps.append(
             StepExecutionRecord(

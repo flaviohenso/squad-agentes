@@ -60,9 +60,11 @@ class BaseAgent(Generic[TIn, TOut]):
         self.config = config or load_agent_config(self.agent_dir)
 
     # ---------- prompts ----------
-    def system_prompt(self, data: BaseModel | None = None) -> str:
+    def system_prompt(self, data: BaseModel | None = None, extra_text: str = "") -> str:
         c = self.config
         text = data.model_dump_json() if data is not None else ""
+        if extra_text:
+            text = f"{text}\n{extra_text}"
         parts = [f"Você é o agente '{c.name}' com o papel de {c.role} em uma squad de desenvolvimento de APIs "
                  f"Java 21 / Spring Boot 4. {c.description}".strip()]
         if c.rules:
@@ -132,6 +134,7 @@ class BaseAgent(Generic[TIn, TOut]):
         instruction: str,
         usage: Usage,
         extra_context: str = "",
+        trigger_text: str = "",
     ) -> tuple[BaseModel | None, list[str]]:
         """Executa uma tarefa JSON tipada auxiliar reutilizando retries e validação Pydantic."""
         errors: list[str] = []
@@ -143,7 +146,7 @@ class BaseAgent(Generic[TIn, TOut]):
             f"Produza a resposta como JSON válido conforme este JSON Schema:\n{schema}"
         )
         prompt = base_prompt
-        sys_prompt = self.system_prompt(input_data)
+        sys_prompt = self.system_prompt(input_data, extra_text=trigger_text)
         for _ in range(self.config.max_retries + 1):
             try:
                 resp = self.llm.complete(prompt, system=sys_prompt, model=self.config.model)

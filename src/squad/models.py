@@ -73,6 +73,7 @@ class RefinedStory(BaseModel):
     business_rules: list[str] = []
     out_of_scope: list[str] = []
     non_functional: list[str] = []
+    success_metrics: list[str] = []
     assumptions: list[str] = []
     open_questions: list[str] = []  # bloqueantes para o Tech Lead se não vazias
 
@@ -136,6 +137,8 @@ class TechDesign(BaseModel):
     data_model_changes: list[str] = []
     tasks: list[DevTask] = Field(min_length=1)
     qa_handoff: QaHandoff
+    assumptions_resolution: list[str] = []
+    security_and_performance_notes: list[str] = []
     breaking_changes: list[str] = []
     risks: list[str] = []
     adrs: list[Adr] = []
@@ -276,12 +279,43 @@ class QAReport(BaseModel):
     notes: str = ""
 
 
+# ---------------- Tech Lead Code Review (pós-Devs) ----------------
+class TechReviewFinding(BaseModel):
+    id: str = Field(description="Identificador sequencial (REV-1, REV-2...)")
+    severity: Literal["critical", "high", "medium", "low"] = "medium"
+    category: Literal["architecture", "security", "performance", "concurrency", "contract", "maintainability"] = "architecture"
+    title: str
+    description: str
+    recommendation: str
+    file_hint: str = ""
+
+
+class TechReviewInput(BaseModel):
+    """Entrada para revisão arquitetural e de segurança pelo Tech Lead após implementação dos Devs."""
+    demand_key: str
+    story: RefinedStory
+    design: TechDesign
+    dev_outputs: list[DevOutput] = []
+
+
+class TechReviewReport(BaseModel):
+    demand_key: str
+    verdict: Literal["approved", "changes_requested"]
+    summary: str
+    design_compliance: bool = True
+    findings: list[TechReviewFinding] = []
+    positive_highlights: list[str] = []
+
+
 # ---------------- PO Aprovação Final (após conclusão dos QAs) ----------------
 class POAcceptInput(BaseModel):
     """Entrada do PO para aceite final da demanda após conclusão dos testes pelos QAs."""
     demand_key: str
     story: RefinedStory
     qa_report: QAReport
+    api_contract: list[ApiEndpoint] = []
+    breaking_changes: list[str] = []
+    assumptions_resolution: list[str] = []
 
 
 class CriterionCheck(BaseModel):

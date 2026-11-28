@@ -24,6 +24,7 @@ from squad.models import (
     TechDesign,
     TestPlan,
 )
+from squad.workflow.report import generate_po_acceptance_report
 
 
 class QAFlowResult(BaseModel):
@@ -134,7 +135,16 @@ def run_qa_and_acceptance(
     flow.artifacts.append(_save(out, "05_qa_report.json", flow.qa_report))
 
     po_acc = POAcceptorAgent(llm, approver)
-    acc_res = po_acc.run(POAcceptInput(demand_key=design.demand_key, story=story, qa_report=flow.qa_report))
+    acc_res = po_acc.run(
+        POAcceptInput(
+            demand_key=design.demand_key,
+            story=story,
+            qa_report=flow.qa_report,
+            api_contract=design.api_contract,
+            breaking_changes=design.breaking_changes,
+            assumptions_resolution=design.assumptions_resolution,
+        )
+    )
     account(acc_res)
     if acc_res.status != Status.DONE or acc_res.output is None:
         flow.status = f"{acc_res.agent}:{acc_res.status.value}"
@@ -145,6 +155,9 @@ def run_qa_and_acceptance(
 
     flow.po_acceptance = acc_res.output
     flow.artifacts.append(_save(out, "06_po_acceptance.json", flow.po_acceptance))
+    flow.artifacts.append(
+        str(generate_po_acceptance_report(repo, design.demand_key, flow.po_acceptance, story=story, design=design, qa_report=flow.qa_report))
+    )
     if flow.po_acceptance.decision != "accepted":
         flow.status = "po-acceptor:rejected_delivery"
         flow.stopped_at = "po-acceptor"

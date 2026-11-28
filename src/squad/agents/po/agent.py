@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from pydantic import BaseModel
+
 from squad.core.agent import AgentResult, BaseAgent, Status, Usage
-from squad.core.llm import LLMError
+from squad.core.approval import Approver
+from squad.core.llm import LLMError, LLMProvider
 from squad.models import (
     Demand,
     POImpedimentInput,
@@ -12,12 +15,37 @@ from squad.models import (
     POReviseStoryInput,
     RefinedStory,
 )
+from squad.rag.curator import read_knowledge_summary
+from squad.rag.indexer import db_path_for
+from squad.rag.store import Store
 
 
 class POAgent(BaseAgent[Demand, RefinedStory]):
     InputModel = Demand
     OutputModel = RefinedStory
     agent_dir = Path(__file__).parent
+
+    def __init__(self, llm: LLMProvider, approver: Approver, repo: str | Path | None = None, **kw):
+        super().__init__(llm, approver, **kw)
+        self.repo = Path(repo).resolve() if repo else None
+
+    def gather_context(self, data: BaseModel) -> str:
+        """Fornece visão de produto sem expor código interno: endpoints públicos e decisões passadas."""
+        if not self.repo or not self.repo.is_dir() or not db_path_for(self.repo).exists():
+            return ""
+        parts: list[str] = []
+        store = Store(db_path_for(self.repo))
+        try:
+            eps = store.endpoints()
+        finally:
+            store.close()
+        if eps:
+            ep_lines = [f"- `{e['http']} {e['path']}`" for e in eps[:40]]
+            parts.append("### Endpoints já publicados na API\n" + "\n".join(ep_lines))
+        kb = read_knowledge_summary(self.repo, max_chars=1200)
+        if kb:
+            parts.append("### Histórico de decisões de produto/entregas anteriores\n" + kb)
+        return "\n\n".join(parts)
 
     def analyze_impediment(self, inp: POImpedimentInput) -> AgentResult[POImpedimentResolution]:
         """Analisa impedimento escalado pelo Tech Lead.

@@ -25,6 +25,7 @@ from squad.models import (
     QAReport,
     RefinedStory,
     TechDesign,
+    TechReviewReport,
     TestPlan,
 )
 
@@ -235,6 +236,7 @@ def build_steps_from_artifacts(
     out = repo / ".squad" / "demands" / demand_key
     story = _load_optional_json(out / "01_refined_story.json", RefinedStory)
     design = _load_optional_json(out / "02_tech_design.json", TechDesign)
+    tech_rev = _load_optional_json(out / "03_tech_review.json", TechReviewReport)
     plan = _load_optional_json(out / "04_test_plan.json", TestPlan)
     qa_rep = _load_optional_json(out / "05_qa_report.json", QAReport)
     acc = _load_optional_json(out / "06_po_acceptance.json", POAcceptance)
@@ -315,6 +317,17 @@ def build_steps_from_artifacts(
             errors=wf.gaps if wf.stopped_at == "qa-tester" else [],
         )
     )
+    if tech_rev:
+        steps.append(
+            StepExecutionRecord(
+                agent="tech-lead-review",
+                role="Tech Lead (Code Review)",
+                status="done" if tech_rev.verdict == "approved" else "failed",
+                summary=f"Veredito: {tech_rev.verdict.upper()} | {len(tech_rev.findings)} achado(s).",
+                artifact=str(out / "03_tech_review.json"),
+                errors=[f"{f.id} [{f.severity}]: {f.title}" for f in tech_rev.findings] if tech_rev.verdict != "approved" else [],
+            )
+        )
     steps.append(
         StepExecutionRecord(
             agent="po-acceptor",
@@ -361,6 +374,7 @@ def generate_delivery_report(
     demand = _load_optional_json(out / "00_demand.json", Demand)
     story = _load_optional_json(out / "01_refined_story.json", RefinedStory)
     design = _load_optional_json(out / "02_tech_design.json", TechDesign)
+    tech_rev = _load_optional_json(out / "03_tech_review.json", TechReviewReport)
     plan = _load_optional_json(out / "04_test_plan.json", TestPlan)
     qa_rep = _load_optional_json(out / "05_qa_report.json", QAReport)
     acc = _load_optional_json(out / "06_po_acceptance.json", POAcceptance)
@@ -649,9 +663,13 @@ def generate_delivery_report(
                 "",
             ]
 
-    # 6. Decisões Arquiteturais (ADRs)
-    if design and design.adrs:
-        md += ["## 6. Decisões Arquiteturais (ADRs)", ""]
+    # 6. Decisões Arquiteturais (ADRs), Suposições & Code Review do Tech Lead
+    if design and (design.adrs or design.assumptions_resolution or design.security_and_performance_notes):
+        md += ["## 6. Decisões Arquiteturais, Suposições e Segurança (Tech Lead)", ""]
+        if design.assumptions_resolution:
+            md += ["### Resolução das Suposições do PO", *[f"- {item}" for item in design.assumptions_resolution], ""]
+        if design.security_and_performance_notes:
+            md += ["### Notas de Segurança (OWASP) e Performance", *[f"- {item}" for item in design.security_and_performance_notes], ""]
         for adr in design.adrs:
             md += [
                 f"### {adr.title}",
@@ -661,6 +679,25 @@ def generate_delivery_report(
                 f"- **Consequências:** {adr.consequences}",
                 "",
             ]
+
+    if tech_rev:
+        md += [
+            "## 6.1 Code Review Arquitetural (Tech Lead)",
+            "",
+            f"**Veredito:** `{tech_rev.verdict.upper()}` | **Aderência ao Design:** `{'SIM' if tech_rev.design_compliance else 'NÃO'}`  ",
+            f"**Parecer:** {tech_rev.summary}",
+            "",
+        ]
+        if tech_rev.findings:
+            md += [
+                "| ID | Severidade | Categoria | Arquivo | Achado | Recomendação |",
+                "| :---: | :---: | :---: | :--- | :--- | :--- |",
+            ]
+            for f in tech_rev.findings:
+                md.append(
+                    f"| `{f.id}` | `{f.severity}` | `{f.category}` | `{f.file_hint or '-'}` | {f.title}: {f.description} | {f.recommendation} |"
+                )
+            md.append("")
 
     # 7. Matriz de Qualidade (QA) e Homologação do PO
     if qa_rep:
@@ -704,6 +741,291 @@ def generate_delivery_report(
     report_path = out / "RELATORIO_ENTREGA.md"
     report_path.write_text("\n".join(md), encoding="utf-8")
     return report_path
+
+
+def generate_po_refinement_report(
+    repo: Path,
+    demand_key: str,
+    story: RefinedStory | None = None,
+    demand: Demand | None = None,
+    gaps: list[str] | None = None,
+) -> Path:
+    """Gera o relatório individual pós-execução do PO Refiner (`01_PO_REFINEMENT_REPORT.md`)."""
+    out = Path(repo).resolve() / ".squad" / "demands" / demand_key
+    out.mkdir(parents=True, exist_ok=True)
+    status_lbl = "✅ REFINADA" if (story and not story.open_questions and not gaps) else "⚠️ PENDENTE / BLOQUEADA"
+    md: list[str] = [
+        f"# Relatório do Product Owner (Refinamento) — `{demand_key}`",
+        "",
+        f"**Status:** **{status_lbl}**  ",
+    ]
+    if demand:
+        md += [
+            f"**Título da Demanda:** {demand.title}  ",
+            f"**Prioridade:** `{demand.priority}` | **Solicitante:** {demand.reporter or 'n/d'}  ",
+        ]
+    md.append("")
+
+    if gaps and not story:
+        md += [
+            "> [!WARNING]",
+            "> **Refinamento bloqueado antes de gerar a história:**",
+            *[f"> - {g}" for g in gaps],
+            "",
+        ]
+
+    if story:
+        md += [
+            "## 1. Resumo e Objetivo de Negócio",
+            f"- **Resumo:** {story.summary}",
+            f"- **Objetivo:** {story.business_goal}",
+            "",
+        ]
+        if story.user_stories:
+            md += ["## 2. User Stories", ""]
+            for i, us in enumerate(story.user_stories, 1):
+                md.append(f"{i}. **Como** {us.persona}, **quero** {us.want}, **para** {us.benefit}.")
+            md.append("")
+
+        md += [
+            "## 3. Critérios de Aceite (Gherkin)",
+            "",
+            "| ID | Dado (Given) | Quando (When) | Então (Then) |",
+            "| :---: | :--- | :--- | :--- |",
+        ]
+        for ac in story.acceptance_criteria:
+            md.append(f"| `{ac.id}` | {ac.given} | {ac.when} | {ac.then} |")
+        md.append("")
+
+        if story.business_rules:
+            md += ["## 4. Regras de Negócio", *[f"- {r}" for r in story.business_rules], ""]
+        if story.out_of_scope:
+            md += ["## 5. Fora de Escopo", *[f"- {o}" for o in story.out_of_scope], ""]
+        if story.non_functional:
+            md += ["## 6. Requisitos Não Funcionais", *[f"- {n}" for n in story.non_functional], ""]
+        if story.success_metrics:
+            md += ["## 7. Métricas de Sucesso", *[f"- {m}" for m in story.success_metrics], ""]
+        if story.assumptions:
+            md += ["## 8. Suposições Registradas", *[f"- {a}" for a in story.assumptions], ""]
+        if story.open_questions:
+            md += [
+                "## 9. Perguntas em Aberto (Bloqueantes para o Tech Lead)",
+                "",
+                *[f"{i}. {q}" for i, q in enumerate(story.open_questions, 1)],
+                "",
+                f"> **Como responder:** execute `squad answer {demand_key} \"<sua resposta>\"` e depois retome com `squad run-workflow`.",
+                "",
+            ]
+
+    path = out / "01_PO_REFINEMENT_REPORT.md"
+    path.write_text("\n".join(md), encoding="utf-8")
+    return path
+
+
+def generate_tech_design_report(
+    repo: Path,
+    demand_key: str,
+    design: TechDesign,
+    story: RefinedStory | None = None,
+    warnings: list[str] | None = None,
+) -> Path:
+    """Gera o relatório individual pós-execução do Tech Lead (`02_TECH_DESIGN_REPORT.md`)."""
+    out = Path(repo).resolve() / ".squad" / "demands" / demand_key
+    out.mkdir(parents=True, exist_ok=True)
+    md: list[str] = [
+        f"# Relatório do Tech Lead (Desenho Técnico) — `{demand_key}`",
+        "",
+        f"**Resumo:** {design.summary}  ",
+        f"**Abordagem:** {design.approach}  ",
+        "",
+    ]
+    if warnings:
+        md += [
+            "> [!WARNING]",
+            "> **Alertas de Validação do Desenho:**",
+            *[f"> - {w}" for w in warnings],
+            "",
+        ]
+    if design.breaking_changes:
+        md += [
+            "> [!CAUTION]",
+            "> **Breaking Changes Sinalizados:**",
+            *[f"> - {b}" for b in design.breaking_changes],
+            "",
+        ]
+    if design.assumptions_resolution:
+        md += ["## 1. Resolução das Suposições do PO", *[f"- {a}" for a in design.assumptions_resolution], ""]
+    if design.security_and_performance_notes:
+        md += ["## 2. Segurança (OWASP) e Performance", *[f"- {s}" for s in design.security_and_performance_notes], ""]
+
+    if design.api_contract:
+        md += [
+            "## 3. Contrato da API REST",
+            "",
+            "| Método | Path | Resumo | Request | Response | Status Codes |",
+            "| :---: | :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for ep in design.api_contract:
+            md.append(
+                f"| `{ep.method}` | `{ep.path}` | {ep.summary} | `{ep.request or '-'}` | "
+                f"`{ep.response or '-'}` | `{', '.join(ep.status_codes) or '-'}` |"
+            )
+        md.append("")
+
+    if design.components:
+        md += [
+            "## 4. Componentes Impactados",
+            "",
+            "| Componente | Camada | Ação | Descrição |",
+            "| :--- | :---: | :---: | :--- |",
+        ]
+        for c in design.components:
+            md.append(f"| `{c.name}` | `{c.layer}` | `{c.change}` | {c.description} |")
+        md.append("")
+
+    if design.data_model_changes:
+        md += ["## 5. Alterações de Modelo de Dados / Migrations", *[f"- {d}" for d in design.data_model_changes], ""]
+
+    md += [
+        "## 6. Plano de Tarefas e Paralelismo (Devs)",
+        "",
+        "| ID | Título | Camada | Paralela? | Depende de | Critérios | Arquivos (`files_hint`) |",
+        "| :---: | :--- | :---: | :---: | :--- | :--- | :--- |",
+    ]
+    for t in design.tasks:
+        md.append(
+            f"| `{t.id}` | {t.title} | `{t.layer}` | `{'Sim' if t.parallelizable else 'Não'}` | "
+            f"`{', '.join(t.depends_on) or '-'}` | `{', '.join(t.covers_criteria) or '-'}` | "
+            f"`{', '.join(t.files_hint) or '-'}` |"
+        )
+    md.append("")
+
+    if design.adrs:
+        md += ["## 7. Decisões Arquiteturais (ADRs)", ""]
+        for adr in design.adrs:
+            md += [
+                f"### {adr.title}",
+                f"- **Contexto:** {adr.context}",
+                f"- **Decisão:** {adr.decision}",
+                f"- **Alternativas:** {adr.alternatives}",
+                f"- **Consequências:** {adr.consequences}",
+                "",
+            ]
+
+    if design.risks:
+        md += ["## 8. Riscos Técnicos", *[f"- {r}" for r in design.risks], ""]
+
+    md += [
+        "## 9. Handoff para QA",
+        f"- **Escopo:** {design.qa_handoff.scope}",
+        f"- **Notas de Contrato:** {design.qa_handoff.contract_notes or 'n/d'}",
+        f"- **Riscos para Teste:** {', '.join(design.qa_handoff.risks) or 'n/d'}",
+        f"- **Focos de Teste:** {', '.join(design.qa_handoff.test_focus) or 'n/d'}",
+        "",
+    ]
+
+    if story and story.acceptance_criteria:
+        covered = {cid for t in design.tasks for cid in t.covers_criteria}
+        uncovered = [ac.id for ac in story.acceptance_criteria if ac.id not in covered]
+        md += [
+            "## 10. Rastreabilidade de Critérios",
+            f"- **Cobertos:** `{', '.join(sorted(covered)) or '-'}`",
+            f"- **Sem cobertura:** `{', '.join(uncovered) or 'Nenhum'}`",
+            "",
+        ]
+
+    path = out / "02_TECH_DESIGN_REPORT.md"
+    path.write_text("\n".join(md), encoding="utf-8")
+    return path
+
+
+def generate_tech_review_report(
+    repo: Path,
+    demand_key: str,
+    review: TechReviewReport,
+) -> Path:
+    """Gera o relatório de Code Review Arquitetural do Tech Lead (`03_TECH_REVIEW_REPORT.md`)."""
+    out = Path(repo).resolve() / ".squad" / "demands" / demand_key
+    out.mkdir(parents=True, exist_ok=True)
+    badge = "✅ APROVADO" if review.verdict == "approved" else "🔧 AJUSTES SOLICITADOS"
+    md: list[str] = [
+        f"# Relatório de Code Review Arquitetural (Tech Lead) — `{demand_key}`",
+        "",
+        f"**Veredito:** **{badge}** (`{review.verdict}`)  ",
+        f"**Aderência ao TechDesign:** `{'SIM' if review.design_compliance else 'NÃO'}`  ",
+        f"**Parecer:** {review.summary}",
+        "",
+    ]
+    if review.positive_highlights:
+        md += ["## Pontos Positivos", *[f"- {p}" for p in review.positive_highlights], ""]
+    if review.findings:
+        md += [
+            "## Achados da Revisão",
+            "",
+            "| ID | Severidade | Categoria | Arquivo | Achado | Recomendação |",
+            "| :---: | :---: | :---: | :--- | :--- | :--- |",
+        ]
+        for f in review.findings:
+            md.append(
+                f"| `{f.id}` | `{f.severity}` | `{f.category}` | `{f.file_hint or '-'}` | "
+                f"**{f.title}:** {f.description} | {f.recommendation} |"
+            )
+        md.append("")
+    else:
+        md += ["_Nenhum apontamento crítico/médio identificado._", ""]
+
+    path = out / "03_TECH_REVIEW_REPORT.md"
+    path.write_text("\n".join(md), encoding="utf-8")
+    return path
+
+
+def generate_po_acceptance_report(
+    repo: Path,
+    demand_key: str,
+    acceptance: POAcceptance,
+    story: RefinedStory | None = None,
+    design: TechDesign | None = None,
+    qa_report: QAReport | None = None,
+) -> Path:
+    """Gera o relatório individual pós-execução do PO Acceptor (`06_PO_ACCEPTANCE_REPORT.md`)."""
+    out = Path(repo).resolve() / ".squad" / "demands" / demand_key
+    out.mkdir(parents=True, exist_ok=True)
+    badge = "✅ ACEITA" if acceptance.decision == "accepted" else "❌ REJEITADA"
+    md: list[str] = [
+        f"# Relatório de Aceite Final do Product Owner — `{demand_key}`",
+        "",
+        f"**Decisão:** **{badge}** (`{acceptance.decision}`)  ",
+        f"**Parecer:** {acceptance.summary}",
+        "",
+        "## 1. Avaliação dos Critérios de Aceite",
+        "",
+        "| Critério | Atendido? | Evidência |",
+        "| :---: | :---: | :--- |",
+    ]
+    for c in acceptance.criteria_evaluation:
+        md.append(f"| `{c.criterion_id}` | `{'SIM' if c.met else 'NÃO'}` | {c.evidence} |")
+    md.append("")
+
+    if design and design.breaking_changes:
+        md += ["## 2. Alerta de Breaking Changes", *[f"- {b}" for b in design.breaking_changes], ""]
+    if design and design.assumptions_resolution:
+        md += ["## 3. Suposições Confirmadas pelo Tech Lead", *[f"- {a}" for a in design.assumptions_resolution], ""]
+    if qa_report:
+        passed = sum(1 for s in qa_report.scenario_results if s.status == "passed")
+        md += [
+            "## 4. Resumo do QA Considerado",
+            f"- **Veredito QA:** `{qa_report.verdict}` ({passed}/{len(qa_report.scenario_results)} cenários aprovados)",
+            f"- **Build Maven:** `{'PASSOU' if qa_report.build_passed else 'FALHOU'}`",
+            "",
+        ]
+    if acceptance.rejection_reasons:
+        md += ["## Motivos de Rejeição", *[f"- {r}" for r in acceptance.rejection_reasons], ""]
+    if acceptance.release_notes:
+        md += ["## Release Notes (Para Consumidores da API)", "", acceptance.release_notes, ""]
+
+    path = out / "06_PO_ACCEPTANCE_REPORT.md"
+    path.write_text("\n".join(md), encoding="utf-8")
+    return path
 
 
 def format_terminal_summary(

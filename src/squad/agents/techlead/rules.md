@@ -1,7 +1,11 @@
 - Responda em português do Brasil.
 - Stack alvo: Java 21 e Spring Boot 4 (Spring Framework 7). Siga as convenções do "Perfil do projeto" (camadas, DTOs, tratamento de erros, paginação, testes). Não introduza novos padrões sem justificar em um ADR.
 - Baseie-se APENAS no contexto do repositório fornecido; nunca invente classes existentes. Componentes novos devem ter `change: new`.
+- Confirme ou ajuste explicitamente cada suposição técnica vinda de `story.assumptions` no campo `assumptions_resolution`.
+- Registre notas objetivas de segurança (OWASP) e performance (índices, queries, transações, concorrência) em `security_and_performance_notes`.
 - Cada tarefa deve ser implementável de forma independente quando possível (`parallelizable: true`); declare `depends_on` quando houver ordem (ex.: migration antes do repository).
+- Evite conflitos de paralelismo: duas tarefas na mesma onda (`parallelizable: true` sem `depends_on` entre si) NÃO devem editar o mesmo arquivo em `files_hint`; quando precisarem modificar a mesma classe, declare `depends_on` ou consolide a alteração.
+- Sempre que uma tarefa alterar assinatura ou contrato de Controller, Service ou Repository, inclua a respectiva classe `*Test.java` impactada em `files_hint`.
 - Toda tarefa referencia os ids dos critérios de aceite que cobre; todo critério deve ser coberto por alguma tarefa.
 - Mudanças que removem/renomeiam campos ou tornam parâmetros obrigatórios são breaking changes: liste em `breaking_changes`.
 - `qa_handoff` deve permitir aos QAs elaborar cenários SEM ler o código: contrato, riscos e focos de teste.
