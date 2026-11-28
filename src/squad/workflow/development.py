@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from squad.agents.dev.agent import DevAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver
+from squad.core.events import DEV_ONLY_WEIGHTS, ProgressTracker
 from squad.core.gitflow import GitBranchInfo, GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
@@ -104,6 +105,7 @@ def execute_dev_waves(
     run_build: bool = True,
     resume: bool = False,
     extra_feedback_by_task: dict[str, str] | None = None,
+    tracker: ProgressTracker | None = None,
 ) -> DevWavesExecution:
     """Executa tarefas em ondas topológicas; tarefas paralelas usam branch e worktree próprias e são mergeadas na branch da demanda."""
     repo = Path(repo).resolve()
@@ -117,10 +119,28 @@ def execute_dev_waves(
         index_repo(repo)
     before_lock = threading.Lock()
     use_worktrees = gitflow.is_git_repo() and bool(branch_info.branch_name)
+    waves = topological_waves(target_tasks)
+    total_waves = len(waves)
+    if tracker is not None and target_tasks:
+        tracker.register_dev_plan(target_tasks, waves)
 
-    def _run_one(task: DevTask, conflict_feedback: str = "") -> tuple[DevTask, str, AgentResult, float, str]:
+    def _run_one(task: DevTask, conflict_feedback: str = "", wave_num: int = 1) -> tuple[DevTask, str, AgentResult, float, str]:
         agent_name = f"dev-{task.id.lower()}"
         t0 = time.perf_counter()
+        if tracker is not None:
+            tracker.update_agent(
+                agent_name,
+                role=f"Dev ({task.id})",
+                kind="dev",
+                stage_key="dev",
+                task_id=task.id,
+                task_title=task.title,
+                wave=wave_num,
+                total_waves=total_waves,
+                status="running",
+                phase="Criando git worktree" if use_worktrees else "Preparando workspace",
+                percent=10,
+            )
         if use_worktrees:
             wt_path, task_branch = gitflow.create_task_worktree(design.demand_key, task.id, branch_info.branch_name)
         else:
@@ -142,6 +162,7 @@ def execute_dev_waves(
             run_build=run_build,
             reindex_on_success=False,
             before_lock=before_lock,
+            tracker=tracker,
         )
         dev.config.name = agent_name
         covered = [ac_by_id[cid] for cid in task.covers_criteria if cid in ac_by_id] or story.acceptance_criteria
@@ -163,7 +184,9 @@ def execute_dev_waves(
         exec_res.usage.output_tokens += r.usage.output_tokens
         exec_res.usage.cost_usd += r.usage.cost_usd
 
-    for wave in topological_waves(target_tasks):
+    for wave_idx, wave in enumerate(waves, 1):
+        if tracker is not None:
+            tracker.set_wave(wave_idx, total_waves)
         to_run: list[DevTask] = []
         for t in wave:
             agent_name = f"dev-{t.id.lower()}"
@@ -182,6 +205,20 @@ def execute_dev_waves(
                     exec_res.outputs.append(loaded_dev)
                     exec_res.artifacts.append(str(t_file))
                     commit_info = f" | commit `{loaded_dev.commit_hash}`" if loaded_dev.commit_hash else ""
+                    if tracker is not None:
+                        tracker.update_agent(
+                            agent_name,
+                            role=f"Dev ({t.id})",
+                            kind="dev",
+                            stage_key="dev",
+                            task_id=t.id,
+                            task_title=t.title,
+                            wave=wave_idx,
+                            total_waves=total_waves,
+                            status="resumed",
+                            phase="Retomado do checkpoint",
+                            percent=100,
+                        )
                     exec_res.steps.append(
                         StepExecutionRecord(
                             agent=agent_name,
@@ -202,12 +239,12 @@ def execute_dev_waves(
             batch_results: list[tuple[DevTask, str, AgentResult, float, str]] = []
             if len(batch) > 1 and use_worktrees:
                 with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                    futures = [pool.submit(_run_one, t) for t in batch]
+                    futures = [pool.submit(_run_one, t, "", wave_idx) for t in batch]
                     for fut in futures:
                         batch_results.append(fut.result())
             else:
                 for t in batch:
-                    batch_results.append(_run_one(t))
+                    batch_results.append(_run_one(t, "", wave_idx))
 
             for task, agent_name, r, dt, task_branch in batch_results:
                 _account(r)
@@ -267,6 +304,8 @@ def execute_dev_waves(
                 merge_ok = True
                 merge_detail = ""
                 if use_worktrees and task_branch:
+                    if tracker is not None:
+                        tracker.update_agent(agent_name, status="running", phase="Mergeando na branch da demanda", percent=95)
                     merge_ok, merge_detail = gitflow.merge_task_branch(
                         branch_info.branch_name,
                         task_branch,
@@ -275,6 +314,9 @@ def execute_dev_waves(
                         delete_task_branch=True,
                     )
                     if not merge_ok:
+                        if tracker is not None:
+                            tracker.update_agent(agent_name, status="retrying", phase="Conflito de merge; reconciliando", percent=50)
+                            tracker.add_event(agent_name, f"Conflito ao mergear {task.id}; reexecutando sobre branch atualizada.", level="warning")
                         # Conflito de merge com outra task paralela: re-executa 1x sobre a branch da demanda atualizada
                         _, _, r_retry, dt_retry, tb_retry = _run_one(
                             task,
@@ -283,6 +325,7 @@ def execute_dev_waves(
                                 f"'{branch_info.branch_name}'. Reaplique a tarefa sobre os arquivos atualizados.\n"
                                 f"Conflito:\n{merge_detail}"
                             ),
+                            wave_num=wave_idx,
                         )
                         _account(r_retry)
                         dt += dt_retry
@@ -353,6 +396,9 @@ def execute_dev_waves(
                 merged_in_wave += 1
                 art = _save(out_dir, f"03_{agent_name}.json", r.output)
                 exec_res.artifacts.append(art)
+                if tracker is not None:
+                    tracker.update_agent(agent_name, status="done", phase="Concluído e integrado", percent=100)
+                    tracker.add_event(agent_name, f"{task.id} concluída ({len(r.output.changes)} arquivo(s)).", level="success")
                 commit_info = f" | commit `{r.output.commit_hash}` ({r.output.commit_message})" if r.output.commit_hash else ""
                 exec_res.steps.append(
                     StepExecutionRecord(
@@ -413,6 +459,7 @@ def run_development(
     out_dir: Path | None = None,
     demand: Demand | None = None,
     gitflow: GitFlowManager | None = None,
+    tracker: ProgressTracker | None = None,
 ) -> DevelopmentResult:
     repo = Path(repo).resolve()
     out = out_dir or repo / ".squad" / "demands" / design.demand_key
@@ -438,10 +485,22 @@ def run_development(
         fallback_desc = story.business_goal if len(story.business_goal) >= 10 else f"Implementação técnica da demanda {design.demand_key}"
         demand_obj = Demand(key=design.demand_key, title=fallback_title, description=fallback_desc)
 
+    active_tracker = tracker or ProgressTracker(
+        demand_key=design.demand_key,
+        demand_title=demand_obj.title,
+        repo_name=repo.name,
+        status_file=out / "live_status.json",
+        stage_weights=DEV_ONLY_WEIGHTS,
+    )
+    if active_tracker.status_file is None:
+        active_tracker.status_file = out / "live_status.json"
+
     branch_info = gf.prepare_demand_branch(demand_obj, approver)
     res.git_strategy = branch_info.strategy
     res.base_branch = branch_info.base_branch
     res.branch_name = branch_info.branch_name
+    if branch_info.branch_name:
+        active_tracker.set_meta(branch_name=branch_info.branch_name)
 
     waves_exec = execute_dev_waves(
         story=story,
@@ -456,6 +515,7 @@ def run_development(
         builder=builder,
         run_build=run_build,
         resume=False,
+        tracker=active_tracker,
     )
     res.usage = waves_exec.usage
     res.outputs = waves_exec.outputs
@@ -468,6 +528,8 @@ def run_development(
         res.status = f"{err.agent}:{err.status.value}"
         res.stopped_at = err.agent
         res.gaps = err.gaps or ([err.feedback] if err.feedback else [])
+        active_tracker.set_pipeline_stage("dev", "failed")
+        active_tracker.finish_workflow(False, res.status)
         return res
 
     if waves_exec.impediments:
@@ -475,7 +537,11 @@ def run_development(
         res.status = f"{first_imp.origin_agent or 'dev'}:impeded"
         res.stopped_at = first_imp.origin_agent or "dev"
         res.gaps = [i.summary for i in waves_exec.impediments]
+        active_tracker.set_pipeline_stage("dev", "impeded")
+        active_tracker.finish_workflow(False, res.status)
         return res
 
+    active_tracker.set_pipeline_stage("dev", "done")
+    active_tracker.finish_workflow(True)
     _save(out, "03_dev_summary.json", res)
     return res

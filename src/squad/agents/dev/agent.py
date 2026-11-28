@@ -119,13 +119,22 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         inp_model: DevInput = data  # type: ignore[assignment]
         errors: list[str] = []
+        self._emit_progress(status="running", phase="Coletando contexto e arquivos-alvo", percent=25)
         base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
         prompt = base_prompt
         in_worktree = self.repo != self.meta_repo
-        for _ in range(self.config.max_retries + 1):
+        max_attempts = self.config.max_retries + 1
+        for attempt in range(1, max_attempts + 1):
             try:
+                self._emit_progress(
+                    status="running" if attempt == 1 else "retrying",
+                    phase=f"Gerando código via LLM ({attempt}/{max_attempts})",
+                    percent=45 if attempt == 1 else 50,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
                 resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
-                usage.add(resp)
+                self._record_usage(usage, resp)
                 out = self.OutputModel.model_validate(extract_json(resp.text))
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
@@ -143,6 +152,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                         updates["task_id"] = inp_model.task.id
                     if updates:
                         out.impediment = out.impediment.model_copy(update=updates)
+                self._emit_progress(status="impeded", phase="Impedimento identificado", percent=100)
                 return out, []
 
             current_wt_branch = self.gitflow.current_branch() if in_worktree else ""
@@ -152,10 +162,12 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 )
                 out.task_branch = current_wt_branch
                 out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
+                self._emit_progress(status="running", phase="Código gerado (sem build)", percent=90)
                 return out, []
 
             paths = [ch.path for ch in out.changes]
             try:
+                self._emit_progress(status="running", phase=f"Aplicando {len(paths)} arquivo(s)", percent=68)
                 snap = snapshot_files(self.repo, paths)
                 apply_changes(self.repo, out.changes)
             except ValueError as e:
@@ -165,8 +177,14 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 prompt = f"{base_prompt}\n\nCaminho inválido em changes: {err_msg}. Corrija e responda apenas JSON válido."
                 continue
 
+            self._emit_progress(
+                status="running",
+                phase=f"Executando mvn -B test ({attempt}/{max_attempts})",
+                percent=75,
+            )
             build = self.builder.run(self.repo)
             if build.ok:
+                self._emit_progress(status="running", phase="Build verde; criando commit atômico", percent=90)
                 self._save_before_snapshot(inp_model.demand_key, snap)
                 if self.reindex_on_success:
                     index_repo(self.meta_repo)
@@ -183,9 +201,21 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 out.commit_hash = commit_hash
                 out.task_branch = current_wt_branch
                 out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
+                if self.tracker is not None:
+                    self.tracker.add_event(
+                        self.config.name,
+                        f"Build Maven verde ({len(out.changes)} arquivo(s), commit {commit_hash or 'local'}).",
+                        level="success",
+                    )
                 return out, []
 
             restore_snapshot(self.repo, snap)
+            if self.tracker is not None:
+                self.tracker.add_event(
+                    self.config.name,
+                    f"mvn -B test falhou na tentativa {attempt}/{max_attempts}; preparando correção.",
+                    level="warning",
+                )
             build_err = f"Falha no build/test (código {build.returncode}):\n{build.output}"
             errors = [build_err]
             prev_files = "\n\n".join(

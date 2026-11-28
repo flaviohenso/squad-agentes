@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import ClassVar, Generic, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -13,6 +13,9 @@ from squad.models import ImpedimentReport
 from .approval import Approver, Decision, Presentation
 from .config import AgentConfig, load_agent_config
 from .llm import LLMError, LLMProvider, LLMResponse, extract_json
+
+if TYPE_CHECKING:
+    from .events import ProgressTracker
 
 TIn = TypeVar("TIn", bound=BaseModel)
 TOut = TypeVar("TOut", bound=BaseModel)
@@ -54,10 +57,33 @@ class BaseAgent(Generic[TIn, TOut]):
     OutputModel: ClassVar[type[BaseModel]]
     agent_dir: ClassVar[Path]
 
-    def __init__(self, llm: LLMProvider, approver: Approver, config: AgentConfig | None = None):
+    def __init__(
+        self,
+        llm: LLMProvider,
+        approver: Approver,
+        config: AgentConfig | None = None,
+        tracker: "ProgressTracker | None" = None,
+    ):
         self.llm = llm
         self.approver = approver
         self.config = config or load_agent_config(self.agent_dir)
+        self.tracker = tracker
+
+    def _emit_progress(self, agent_name: str | None = None, **kw) -> None:
+        if self.tracker is not None:
+            if agent_name is None:
+                kw.setdefault("role", self.config.role)
+            self.tracker.update_agent(agent_name or self.config.name, **kw)
+
+    def _record_usage(self, usage: Usage, resp: LLMResponse, agent_name: str | None = None) -> None:
+        usage.add(resp)
+        if self.tracker is not None:
+            extra = {"role": self.config.role} if agent_name is None else {}
+            self.tracker.update_agent(
+                agent_name or self.config.name,
+                add_tokens=(resp.input_tokens, resp.output_tokens, resp.cost_usd),
+                **extra,
+            )
 
     # ---------- prompts ----------
     def system_prompt(self, data: BaseModel | None = None, extra_text: str = "") -> str:
@@ -109,19 +135,20 @@ class BaseAgent(Generic[TIn, TOut]):
         )
         resp = self.llm.complete(prompt, system="Você é um verificador de readiness. Responda apenas JSON.",
                                  model=self.config.readiness_model)
-        usage.add(resp)
+        self._record_usage(usage, resp)
         verdict = extract_json(resp.text)
         gaps = [str(g) for g in verdict.get("gaps", [])]
         return [] if verdict.get("ready") and not gaps else (gaps or ["Entrada considerada insuficiente."])
 
     def present(self, data: BaseModel, usage: Usage) -> Presentation:
+        self._emit_progress(status="running", phase="Gerando apresentação do plano", percent=25)
         prompt = (
             f"## Entrada\n{data.model_dump_json(indent=2)}\n\n"
             "Apresente-se ao time: resuma seu entendimento da demanda, o plano de atividades e os entregáveis. "
             'Responda JSON: {"understanding": str, "plan": [str], "deliverables": [str]}'
         )
         resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.readiness_model)
-        usage.add(resp)
+        self._record_usage(usage, resp)
         p = extract_json(resp.text)
         return Presentation(agent=self.config.name, role=self.config.role,
                             understanding=p.get("understanding", ""), plan=p.get("plan", []),
@@ -135,6 +162,7 @@ class BaseAgent(Generic[TIn, TOut]):
         usage: Usage,
         extra_context: str = "",
         trigger_text: str = "",
+        tracker_agent: str | None = None,
     ) -> tuple[BaseModel | None, list[str]]:
         """Executa uma tarefa JSON tipada auxiliar reutilizando retries e validação Pydantic."""
         errors: list[str] = []
@@ -147,10 +175,19 @@ class BaseAgent(Generic[TIn, TOut]):
         )
         prompt = base_prompt
         sys_prompt = self.system_prompt(input_data, extra_text=trigger_text)
-        for _ in range(self.config.max_retries + 1):
+        max_attempts = self.config.max_retries + 1
+        for attempt in range(1, max_attempts + 1):
             try:
+                self._emit_progress(
+                    agent_name=tracker_agent,
+                    status="running" if attempt == 1 else "retrying",
+                    phase=f"Chamando LLM ({attempt}/{max_attempts})",
+                    percent=65 if attempt == 1 else 55,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
                 resp = self.llm.complete(prompt, system=sys_prompt, model=self.config.model)
-                usage.add(resp)
+                self._record_usage(usage, resp, agent_name=tracker_agent)
                 return output_model.model_validate(extract_json(resp.text)), []
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
@@ -161,12 +198,22 @@ class BaseAgent(Generic[TIn, TOut]):
 
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         errors: list[str] = []
+        self._emit_progress(status="running", phase="Coletando contexto RAG", percent=45)
         base_prompt = self.build_task_prompt(data, feedback)
         prompt = base_prompt
-        for _ in range(self.config.max_retries + 1):
+        max_attempts = self.config.max_retries + 1
+        for attempt in range(1, max_attempts + 1):
             try:
+                self._emit_progress(
+                    status="running" if attempt == 1 else "retrying",
+                    phase=f"Executando LLM ({attempt}/{max_attempts})",
+                    percent=65 if attempt == 1 else 55,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
                 resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
-                usage.add(resp)
+                self._record_usage(usage, resp)
+                self._emit_progress(status="running", phase="Validando saída estruturada", percent=90)
                 return self.OutputModel.model_validate(extract_json(resp.text)), []
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
@@ -179,25 +226,34 @@ class BaseAgent(Generic[TIn, TOut]):
     def run(self, raw_input: dict | BaseModel) -> AgentResult:
         usage = Usage()
         name = self.config.name
+        self._emit_progress(status="running", phase="Validando schema de entrada", percent=5)
         try:
             data = raw_input if isinstance(raw_input, self.InputModel) else self.InputModel.model_validate(raw_input)
         except ValidationError as e:  # 1) readiness determinístico (sem custo de LLM)
             gaps = [f"{'.'.join(map(str, err['loc'])) or 'entrada'}: {err['msg']}" for err in e.errors()]
+            self._emit_progress(status="blocked", phase="Bloqueado na validação de entrada", percent=100)
             return AgentResult(agent=name, status=Status.BLOCKED, gaps=gaps, usage=usage)
         try:
+            self._emit_progress(status="running", phase="Verificando Definition of Ready", percent=15)
             gaps = self.check_readiness(data, usage)  # 2) readiness semântico
             if gaps:
+                self._emit_progress(status="blocked", phase="Bloqueado no readiness check", percent=100)
                 return AgentResult(agent=name, status=Status.BLOCKED, gaps=gaps, usage=usage)
             feedback = ""
             if self.config.require_approval:  # 3) apresentação + 4) aprovação
-                approval = self.approver.request(self.present(data, usage))
+                pres = self.present(data, usage)
+                self._emit_progress(status="waiting_approval", phase="Aguardando aprovação humana", percent=30)
+                approval = self.approver.request(pres)
                 if approval.decision == Decision.REJECT:
+                    self._emit_progress(status="rejected", phase="Rejeitado pelo aprovador", percent=100)
                     return AgentResult(agent=name, status=Status.REJECTED, feedback=approval.feedback, usage=usage)
                 feedback = approval.feedback if approval.decision == Decision.EDIT else ""
             output, errors = self.execute(data, feedback, usage)  # 5) execução + 6) validação
         except LLMError as e:
+            self._emit_progress(status="failed", phase=f"Erro de LLM: {str(e)[:60]}", percent=100)
             return AgentResult(agent=name, status=Status.FAILED, gaps=[str(e)], usage=usage)
         if output is None:
+            self._emit_progress(status="failed", phase="Falha após retentativas", percent=100)
             return AgentResult(agent=name, status=Status.FAILED, gaps=errors, usage=usage)
         if getattr(output, "execution_status", "completed") == "impeded":
             imp = getattr(output, "impediment", None)
@@ -206,6 +262,7 @@ class BaseAgent(Generic[TIn, TOut]):
                 if hasattr(output, "impediment"):
                     output = output.model_copy(update={"impediment": imp})
             imp_gaps = [f"[{imp.category}] {imp.summary}"] + list(imp.blocking_questions) if imp else [getattr(output, "summary", "Impedimento identificado.")]
+            self._emit_progress(status="impeded", phase="Impedimento reportado", percent=100)
             return AgentResult(
                 agent=name,
                 status=Status.IMPEDED,
@@ -215,4 +272,5 @@ class BaseAgent(Generic[TIn, TOut]):
                 feedback=feedback,
                 usage=usage,
             )
+        self._emit_progress(status="done", phase="Concluído", percent=100)
         return AgentResult(agent=name, status=Status.DONE, output=output, feedback=feedback, usage=usage)

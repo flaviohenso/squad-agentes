@@ -204,12 +204,21 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
         inp: TechLeadInput = data  # type: ignore[assignment]
         errors: list[str] = []
         self.last_warnings = []
+        self._emit_progress(status="running", phase="Consultando RAG e grafo de impacto", percent=45)
         base_prompt = self.build_task_prompt(data, feedback)
         prompt = base_prompt
-        for _ in range(self.config.max_retries + 1):
+        max_attempts = self.config.max_retries + 1
+        for attempt in range(1, max_attempts + 1):
             try:
+                self._emit_progress(
+                    status="running" if attempt == 1 else "retrying",
+                    phase=f"Projetando arquitetura via LLM ({attempt}/{max_attempts})",
+                    percent=65 if attempt == 1 else 55,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
                 resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
-                usage.add(resp)
+                self._record_usage(usage, resp)
                 out = self.OutputModel.model_validate(extract_json(resp.text))
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
@@ -218,6 +227,7 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
                 prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
                 continue
 
+            self._emit_progress(status="running", phase="Validando desenho técnico", percent=90)
             val_errors, val_warnings = validate_tech_design(
                 out,
                 inp.story,
@@ -249,6 +259,16 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
 
         usage = Usage()
         name = self.config.name
+        rev_tracker_name = "tech-lead-review"
+        self._emit_progress(
+            agent_name=rev_tracker_name,
+            role="Tech Lead (Code Review)",
+            kind="stage",
+            stage_key="tech-lead-review",
+            status="running",
+            phase="Analisando diffs e RAG",
+            percent=35,
+        )
         repo_path = Path(self.repo).resolve()
         diffs = file_diffs if file_diffs is not None else compute_file_diffs(repo_path, inp.demand_key, inp.dev_outputs)
 
@@ -304,11 +324,20 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
                 usage,
                 extra_context=extra_context,
                 trigger_text=diff_text,
+                tracker_agent=rev_tracker_name,
             )
         except LLMError as e:
+            self._emit_progress(agent_name=rev_tracker_name, status="failed", phase=str(e)[:60], percent=100)
             return AgentResult(agent=name, status=Status.FAILED, gaps=[str(e)], usage=usage)
         if out is None:
+            self._emit_progress(agent_name=rev_tracker_name, status="failed", phase="Falha no Code Review", percent=100)
             return AgentResult(agent=name, status=Status.FAILED, gaps=errors, usage=usage)
+        self._emit_progress(
+            agent_name=rev_tracker_name,
+            status="done" if out.verdict == "approved" else "retrying",
+            phase=f"Veredito: {out.verdict} ({len(out.findings)} achado(s))",
+            percent=100 if out.verdict == "approved" else 80,
+        )
         return AgentResult(agent=name, status=Status.DONE, output=out, usage=usage)  # type: ignore[arg-type]
 
     def resolve_impediment(self, inp: TechLeadImpedimentInput) -> AgentResult[TechLeadImpedimentResolution]:

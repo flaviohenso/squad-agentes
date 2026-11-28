@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import typer
@@ -153,6 +154,18 @@ def impact_cmd(repo: Path = typer.Argument(..., exists=True, file_okay=False), s
         typer.echo(f"{'  ' * (d - 1)}{d}. [{st}] {fqn}")
 
 
+def _run_with_live_ui(tracker, dashboard: bool, json_output: bool, fn):
+    from squad.cli.dashboard import PlainProgressReporter, TerminalDashboard
+
+    if json_output:
+        return fn()
+    if dashboard and sys.stdout.isatty():
+        with TerminalDashboard(tracker):
+            return fn()
+    PlainProgressReporter(tracker, emit=typer.echo)
+    return fn()
+
+
 # ---------------- Fluxo PO → Tech Lead (Fase 2) ----------------
 @app.command("run-demand")
 def run_demand(
@@ -161,8 +174,10 @@ def run_demand(
     model: str = typer.Option(None, help="Modelo do LLM para os agentes"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes de ir ao Tech Lead"),
+    dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
 ) -> None:
     """Executa Demanda → PO → Tech Lead (descobre automaticamente os projetos afetados se --repo for omitido)."""
+    from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
     from squad.models import Demand
     from squad.workflow.refinement import run_refinement
 
@@ -171,7 +186,28 @@ def run_demand(
     llm = create_llm_provider(provider=provider, default_model=model)
     all_ok = True
     for target_repo in repos:
-        res = run_refinement(demand, target_repo, llm, CLIApprover(), review_po_output=review_po)
+        tracker = ProgressTracker(
+            demand_key=demand.key,
+            demand_title=demand.title,
+            repo_name=target_repo.name,
+            provider=provider,
+            model=model or "",
+            status_file=target_repo / ".squad" / "demands" / demand.key / "live_status.json",
+            stage_weights=REFINEMENT_WEIGHTS,
+        )
+        res = _run_with_live_ui(
+            tracker,
+            dashboard,
+            False,
+            lambda: run_refinement(
+                demand,
+                target_repo,
+                llm,
+                CLIApprover(tracker=tracker),
+                review_po_output=review_po,
+                tracker=tracker,
+            ),
+        )
         typer.echo(res.model_dump_json(indent=2))
         if res.status != "done":
             all_ok = False
@@ -187,8 +223,10 @@ def run_dev(
     model: str = typer.Option(None, help="Modelo do LLM para os agentes Dev"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` após cada tarefa"),
+    dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
 ) -> None:
     """Executa os agentes Engenheiros de Software (Devs) para as tarefas do TechDesign."""
+    from squad.core.events import DEV_ONLY_WEIGHTS, ProgressTracker
     from squad.models import RefinedStory, TechDesign
     from squad.workflow.development import run_development
 
@@ -197,7 +235,30 @@ def run_dev(
     story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
     design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
     llm = create_llm_provider(provider=provider, default_model=model)
-    res = run_development(story, design, target_repo, llm, CLIApprover(), run_build=not no_build, task_id=task_id)
+    tracker = ProgressTracker(
+        demand_key=demand_key,
+        demand_title=story.summary,
+        repo_name=target_repo.name,
+        provider=provider,
+        model=model or "",
+        status_file=base / "live_status.json",
+        stage_weights=DEV_ONLY_WEIGHTS,
+    )
+    res = _run_with_live_ui(
+        tracker,
+        dashboard,
+        False,
+        lambda: run_development(
+            story,
+            design,
+            target_repo,
+            llm,
+            CLIApprover(tracker=tracker),
+            run_build=not no_build,
+            task_id=task_id,
+            tracker=tracker,
+        ),
+    )
     typer.echo(res.model_dump_json(indent=2))
     raise typer.Exit(0 if res.status == "done" else 1)
 
@@ -306,8 +367,10 @@ def run_qa(
     model: str = typer.Option(None, help="Modelo do LLM para os agentes QA e PO Acceptor"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` no QA Tester"),
+    dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
 ) -> None:
     """Executa QA Explorer (cenários) → QA Tester (testes) → PO Acceptor (aprovação final)."""
+    from squad.core.events import QA_ONLY_WEIGHTS, ProgressTracker
     from squad.models import RefinedStory, TechDesign
     from squad.workflow.qa_flow import run_qa_and_acceptance, run_qa_exploration
 
@@ -320,7 +383,29 @@ def run_qa(
         res = run_qa_exploration(story, design, target_repo, llm, CLIApprover())
         typer.echo(res.model_dump_json(indent=2))
         raise typer.Exit(0 if res.status == Status.DONE else 1)
-    flow = run_qa_and_acceptance(story, design, target_repo, llm, CLIApprover(), run_build=not no_build)
+    tracker = ProgressTracker(
+        demand_key=demand_key,
+        demand_title=story.summary,
+        repo_name=target_repo.name,
+        provider=provider,
+        model=model or "",
+        status_file=base / "live_status.json",
+        stage_weights=QA_ONLY_WEIGHTS,
+    )
+    flow = _run_with_live_ui(
+        tracker,
+        dashboard,
+        False,
+        lambda: run_qa_and_acceptance(
+            story,
+            design,
+            target_repo,
+            llm,
+            CLIApprover(tracker=tracker),
+            run_build=not no_build,
+            tracker=tracker,
+        ),
+    )
     typer.echo(flow.model_dump_json(indent=2))
     raise typer.Exit(0 if flow.status == "done" else 1)
 
@@ -371,9 +456,11 @@ def run_workflow_cmd(
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes do Tech Lead"),
     tech_review: bool = typer.Option(True, "--tech-review/--no-tech-review", help="Executar Code Review arquitetural do Tech Lead após os Devs"),
+    dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
     json_output: bool = typer.Option(False, "--json", help="Exibir saída apenas como JSON bruto"),
 ) -> None:
     """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → Tech Lead Review → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
+    from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
     from squad.models import Demand
     from squad.workflow.orchestrator import run_squad_workflow
     from squad.workflow.report import format_terminal_summary
@@ -382,16 +469,32 @@ def run_workflow_cmd(
     repos = _resolve_repos_for_demand(demand, repo)
     llm = create_llm_provider(provider=provider, default_model=model)
     all_ok = True
+    weights = REVIEW_WORKFLOW_WEIGHTS if tech_review else DEFAULT_WORKFLOW_WEIGHTS
     for target_repo in repos:
-        wf = run_squad_workflow(
-            demand,
-            target_repo,
-            llm,
-            CLIApprover(),
-            run_build=not no_build,
-            resume=not no_resume,
-            review_po_output=review_po,
-            enable_tech_review=tech_review,
+        tracker = ProgressTracker(
+            demand_key=demand.key,
+            demand_title=demand.title,
+            repo_name=target_repo.name,
+            provider=provider,
+            model=model or "",
+            status_file=target_repo / ".squad" / "demands" / demand.key / "live_status.json",
+            stage_weights=weights,
+        )
+        wf = _run_with_live_ui(
+            tracker,
+            dashboard,
+            json_output,
+            lambda: run_squad_workflow(
+                demand,
+                target_repo,
+                llm,
+                CLIApprover(tracker=tracker),
+                run_build=not no_build,
+                resume=not no_resume,
+                review_po_output=review_po,
+                enable_tech_review=tech_review,
+                tracker=tracker,
+            ),
         )
         if json_output:
             typer.echo(wf.model_dump_json(indent=2))
@@ -401,6 +504,24 @@ def run_workflow_cmd(
         if wf.status != "done":
             all_ok = False
     raise typer.Exit(0 if all_ok else 1)
+
+
+@app.command("watch")
+def watch_cmd(
+    demand_key: str = typer.Argument(..., help="Chave da demanda (ex.: CLI-25)"),
+    repo: Path | None = typer.Option(None, "--repo", exists=True, file_okay=False, help="Repositório da API alvo (opcional)"),
+    interval: float = typer.Option(0.5, "--interval", "-n", help="Intervalo de atualização em segundos"),
+    once: bool = typer.Option(False, "--once", help="Imprime o snapshot atual do dashboard e encerra"),
+) -> None:
+    """Acompanha em tempo real o `live_status.json` de uma demanda em outro terminal."""
+    from squad.cli.dashboard import watch_live_status
+
+    target_repo = _resolve_repo_for_existing_key(demand_key, repo)
+    status_file = target_repo / ".squad" / "demands" / demand_key / "live_status.json"
+    try:
+        watch_live_status(status_file, poll_interval=interval, once=once)
+    except FileNotFoundError as e:
+        raise typer.BadParameter(str(e)) from e
 
 
 @app.command("report")

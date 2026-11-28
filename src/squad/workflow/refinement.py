@@ -14,6 +14,7 @@ from squad.agents.po.agent import POAgent
 from squad.agents.techlead.agent import TechLeadAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver, Decision
+from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
 from squad.core.llm import LLMProvider
 from squad.models import Demand, TechLeadInput
 from squad.workflow.report import generate_po_refinement_report, generate_tech_design_report
@@ -43,11 +44,21 @@ def run_refinement(
     approver: Approver,
     out_dir: Path | None = None,
     review_po_output: bool = False,
+    tracker: ProgressTracker | None = None,
 ) -> RefinementResult:
     repo = Path(repo)
     out = out_dir or repo / ".squad" / "demands" / demand.key
     res = RefinementResult(demand_key=demand.key, status="done")
     res.artifacts.append(_save(out, "00_demand.json", demand))
+    active_tracker = tracker or ProgressTracker(
+        demand_key=demand.key,
+        demand_title=demand.title,
+        repo_name=repo.name,
+        status_file=out / "live_status.json",
+        stage_weights=REFINEMENT_WEIGHTS,
+    )
+    if active_tracker.status_file is None:
+        active_tracker.status_file = out / "live_status.json"
 
     def account(r: AgentResult) -> None:
         res.usage.input_tokens += r.usage.input_tokens
@@ -57,14 +68,17 @@ def run_refinement(
     def stop(r: AgentResult) -> RefinementResult:
         res.status, res.stopped_at, res.gaps = f"{r.agent}:{r.status.value}", r.agent, r.gaps or ([r.feedback] if r.feedback else [])
         res.artifacts.append(_save(out, f"{r.agent}_{r.status.value}.json", r))
+        active_tracker.finish_workflow(False, res.status)
         return res
 
-    po_agent = POAgent(llm, approver, repo=repo)
+    active_tracker.set_pipeline_stage("po", "running")
+    po_agent = POAgent(llm, approver, repo=repo, tracker=active_tracker)
     po = po_agent.run(demand)
     account(po)
     if po.status != Status.DONE:
         po_rep = generate_po_refinement_report(repo, demand.key, story=None, demand=demand, gaps=po.gaps)
         res.artifacts.append(str(po_rep))
+        active_tracker.set_pipeline_stage("po", po.status.value)
         return stop(po)
 
     if review_po_output:
@@ -79,25 +93,35 @@ def run_refinement(
         )
         if rev.decision == Decision.REJECT:
             res.status, res.stopped_at, res.gaps = f"{po.agent}:rejected", po.agent, [rev.feedback or "Rejeitado na revisão pós-PO"]
+            active_tracker.set_pipeline_stage("po", "rejected")
+            active_tracker.finish_workflow(False, res.status)
             return res
         if rev.decision == Decision.EDIT and rev.feedback:
             po2_out, po2_errs = po_agent.execute(demand, rev.feedback, po.usage)
             if po2_out is None:
                 po.gaps = po2_errs
+                active_tracker.set_pipeline_stage("po", "failed")
                 return stop(po)
             po.output = po2_out
 
     res.artifacts.append(_save(out, "01_refined_story.json", po.output))
     res.artifacts.append(str(generate_po_refinement_report(repo, demand.key, story=po.output, demand=demand)))
+    active_tracker.set_pipeline_stage("po", "done")
+    active_tracker.add_event("po-refiner", f"História refinada ({len(po.output.acceptance_criteria)} ACs).", level="success")
 
-    tl_agent = TechLeadAgent(llm, approver, repo=repo)
+    active_tracker.set_pipeline_stage("tech-lead", "running")
+    tl_agent = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker)
     tl = tl_agent.run(TechLeadInput(story=po.output, priority=demand.priority))
     account(tl)
     if tl.status != Status.DONE:
+        active_tracker.set_pipeline_stage("tech-lead", tl.status.value)
         return stop(tl)
     res.artifacts.append(_save(out, "02_tech_design.json", tl.output))
     res.artifacts.append(
         str(generate_tech_design_report(repo, demand.key, tl.output, story=po.output, warnings=tl_agent.last_warnings))
     )
+    active_tracker.set_pipeline_stage("tech-lead", "done")
+    active_tracker.add_event("tech-lead", f"Desenho concluído ({len(tl.output.tasks)} tarefa(s)).", level="success")
+    active_tracker.finish_workflow(True)
     _save(out, "status.json", res)
     return res

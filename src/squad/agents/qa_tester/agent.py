@@ -53,6 +53,7 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
 
     def check_readiness(self, data: BaseModel, usage: Usage) -> list[str]:
         if self.run_build:
+            self._emit_progress(status="running", phase="Executando build inicial (mvn test)", percent=15)
             pre = self.builder.run(self.repo)
             if not pre.ok:
                 return [f"Build/testes dos Devs falharam antes do início do QA:\n{pre.output}"]
@@ -84,12 +85,21 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
 
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         errors: list[str] = []
+        self._emit_progress(status="running", phase="Coletando código-fonte e suíte Maven", percent=45)
         base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
         prompt = base_prompt
-        for _ in range(self.config.max_retries + 1):
+        max_attempts = self.config.max_retries + 1
+        for attempt in range(1, max_attempts + 1):
             try:
+                self._emit_progress(
+                    status="running" if attempt == 1 else "retrying",
+                    phase=f"Auditando cenários via LLM ({attempt}/{max_attempts})",
+                    percent=65 if attempt == 1 else 55,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                )
                 resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
-                usage.add(resp)
+                self._record_usage(usage, resp)
                 out = self.OutputModel.model_validate(extract_json(resp.text))
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
@@ -108,6 +118,7 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
                 prompt = f"{base_prompt}\n\n{err_msg}. Remova alterações fora de src/test/ e responda apenas JSON válido."
                 continue
 
+            self._emit_progress(status="running", phase="Executando testes adicionais do QA (mvn test)", percent=85)
             paths = [c.path for c in out.additional_test_changes]
             snap = snapshot_files(self.repo, paths)
             apply_changes(self.repo, out.additional_test_changes)

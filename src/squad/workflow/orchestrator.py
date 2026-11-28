@@ -20,6 +20,7 @@ from squad.agents.qa_tester.agent import QATesterAgent
 from squad.agents.techlead.agent import TechLeadAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver, Decision
+from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
 from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
@@ -208,6 +209,7 @@ def run_squad_workflow(
     on_Complete_hook: Callable[[SquadWorkflowResult], None] | None = None,
     out_dir: Path | None = None,
     gitflow: GitFlowManager | None = None,
+    tracker: ProgressTracker | None = None,
 ) -> SquadWorkflowResult:
     """Executa o grafo completo da Squad com paralelismo em worktrees, escalonamento de impedimentos e loop QA↔Dev."""
     repo = Path(repo).resolve()
@@ -220,6 +222,17 @@ def run_squad_workflow(
     wf = SquadWorkflowResult(demand_key=demand.key, status="done")
     wf.artifacts.append(_save(out, "00_demand.json", demand))
     gf = gitflow or GitFlowManager(repo)
+    weights = REVIEW_WORKFLOW_WEIGHTS if enable_tech_review else DEFAULT_WORKFLOW_WEIGHTS
+    active_tracker = tracker or ProgressTracker(
+        demand_key=demand.key,
+        demand_title=demand.title,
+        repo_name=repo.name,
+        status_file=out / "live_status.json",
+        stage_weights=weights,
+    )
+    if active_tracker.status_file is None:
+        active_tracker.status_file = out / "live_status.json"
+    active_tracker.set_meta(demand_title=demand.title, repo_name=repo.name, stage_weights=weights)
 
     def account(r: AgentResult) -> None:
         wf.usage.input_tokens += r.usage.input_tokens
@@ -255,6 +268,7 @@ def run_squad_workflow(
                     errors=wf.gaps,
                 )
             )
+        active_tracker.finish_workflow(False, wf.status)
         finalize_report()
         return wf
 
@@ -263,6 +277,8 @@ def run_squad_workflow(
     if resume and story_file.exists():
         story = RefinedStory.model_validate_json(story_file.read_text(encoding="utf-8"))
         wf.artifacts.append(str(story_file))
+        active_tracker.set_pipeline_stage("po", "resumed")
+        active_tracker.update_agent("po-refiner", role="Product Owner (refinamento)", status="resumed", phase="Retomado do checkpoint", percent=100)
         wf.steps.append(
             StepExecutionRecord(
                 agent="po",
@@ -274,13 +290,15 @@ def run_squad_workflow(
         )
     else:
         t0 = time.perf_counter()
-        po_agent = POAgent(llm, approver, repo=repo)
+        active_tracker.set_pipeline_stage("po", "running")
+        po_agent = POAgent(llm, approver, repo=repo, tracker=active_tracker)
         po_res = po_agent.run(demand)
         dt = time.perf_counter() - t0
         account(po_res)
         if po_res.status != Status.DONE or po_res.output is None:
             po_rep = generate_po_refinement_report(repo, demand.key, story=None, demand=demand, gaps=po_res.gaps)
             wf.artifacts.append(str(po_rep))
+            active_tracker.set_pipeline_stage("po", po_res.status.value)
             wf.steps.append(
                 StepExecutionRecord(
                     agent=po_res.agent,
@@ -306,6 +324,7 @@ def run_squad_workflow(
                 ],
             )
             if rev.decision == Decision.REJECT:
+                active_tracker.set_pipeline_stage("po", "rejected")
                 rej_res = AgentResult(agent=po_res.agent, status=Status.REJECTED, feedback=rev.feedback or "Rejeitado na revisão pós-PO", usage=po_res.usage)
                 return fail(rej_res, f"01_{po_res.agent}_rejected.json", "Product Owner (Refinamento)")
             if rev.decision == Decision.EDIT and rev.feedback:
@@ -315,6 +334,7 @@ def run_squad_workflow(
                 wf.usage.output_tokens += extra_usage.output_tokens
                 wf.usage.cost_usd += extra_usage.cost_usd
                 if edited_story is None:
+                    active_tracker.set_pipeline_stage("po", "failed")
                     err_r = AgentResult(agent=po_res.agent, status=Status.FAILED, gaps=edit_errs, usage=extra_usage)
                     return fail(err_r, f"01_{po_res.agent}_failed.json", "Product Owner (Refinamento)")
                 story = edited_story  # type: ignore[assignment]
@@ -323,6 +343,8 @@ def run_squad_workflow(
         po_rep = generate_po_refinement_report(repo, demand.key, story=story, demand=demand)
         wf.artifacts.append(art)
         wf.artifacts.append(str(po_rep))
+        active_tracker.set_pipeline_stage("po", "done")
+        active_tracker.add_event("po-refiner", f"História refinada ({len(story.acceptance_criteria)} critérios Gherkin).", level="success")
         wf.steps.append(
             StepExecutionRecord(
                 agent=po_res.agent,
@@ -404,6 +426,8 @@ def run_squad_workflow(
         if resume and not need_branch_reset and design_file.exists():
             design = TechDesign.model_validate_json(design_file.read_text(encoding="utf-8"))
             wf.artifacts.append(str(design_file))
+            active_tracker.set_pipeline_stage("tech-lead", "resumed")
+            active_tracker.update_agent("tech-lead", role="Tech Lead (desenho técnico)", status="resumed", phase="Retomado do checkpoint", percent=100)
             wf.steps.append(
                 StepExecutionRecord(
                     agent="tech-lead",
@@ -415,11 +439,13 @@ def run_squad_workflow(
             )
         else:
             t0 = time.perf_counter()
-            tl_agent = TechLeadAgent(llm, approver, repo=repo)
+            active_tracker.set_pipeline_stage("tech-lead", "running")
+            tl_agent = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker)
             tl_res = tl_agent.run(TechLeadInput(story=story, priority=demand.priority))
             dt = time.perf_counter() - t0
             account(tl_res)
             if tl_res.status != Status.DONE or tl_res.output is None:
+                active_tracker.set_pipeline_stage("tech-lead", tl_res.status.value)
                 wf.steps.append(
                     StepExecutionRecord(
                         agent=tl_res.agent,
@@ -438,6 +464,7 @@ def run_squad_workflow(
             tl_rep = generate_tech_design_report(repo, demand.key, design, story=story, warnings=tl_agent.last_warnings)
             wf.artifacts.append(art)
             wf.artifacts.append(str(tl_rep))
+            active_tracker.set_pipeline_stage("tech-lead", "done")
             wf.steps.append(
                 StepExecutionRecord(
                     agent=tl_res.agent,
@@ -458,6 +485,7 @@ def run_squad_workflow(
                 wf.git_strategy = branch_info.strategy
                 wf.base_branch = branch_info.base_branch
                 wf.branch_name = branch_info.branch_name
+                active_tracker.set_meta(branch_name=branch_info.branch_name)
         if need_branch_reset and branch_info.enabled:
             gf.reset_demand_branch(demand.key, branch_info.branch_name, branch_info.base_branch)
             need_branch_reset = False
@@ -478,9 +506,12 @@ def run_squad_workflow(
                 if inner_resume and plan_file.exists():
                     plan = TestPlan.model_validate_json(plan_file.read_text(encoding="utf-8"))
                     if plan.execution_status == "completed":
+                        active_tracker.set_pipeline_stage("qa-explorer", "resumed")
+                        active_tracker.update_agent("qa-explorer", role="QA Explorer", status="resumed", phase="Retomado do checkpoint", percent=100)
                         return AgentResult(agent="qa-explorer", status=Status.DONE, output=plan), 0.0, True
                 t0_exp = time.perf_counter()
-                exp = QAExplorerAgent(llm, approver, repo=repo)
+                active_tracker.set_pipeline_stage("qa-explorer", "running")
+                exp = QAExplorerAgent(llm, approver, repo=repo, tracker=active_tracker)
                 res_exp = exp.run(
                     QAExploreInput(
                         demand_key=design.demand_key,
@@ -504,6 +535,7 @@ def run_squad_workflow(
                     builder=builder,
                     run_build=run_build,
                     resume=inner_resume,
+                    tracker=active_tracker,
                 )
 
             if parallel_explore_and_dev:
@@ -542,6 +574,8 @@ def run_squad_workflow(
                 if not exp_resumed:
                     art_exp = _save(out, "04_test_plan.json", exp_res.output)
                     wf.artifacts.append(art_exp)
+                    active_tracker.set_pipeline_stage("qa-explorer", "done")
+                    active_tracker.add_event("qa-explorer", f"{len(exp_res.output.scenarios)} cenários mapeados.", level="success")
                 else:
                     art_exp = str(out / "04_test_plan.json")
                 wf.steps.append(
@@ -619,6 +653,7 @@ def run_squad_workflow(
             if not all_impediments:
                 dev_outputs = dev_exec.outputs
                 test_plan = exp_res.output
+                active_tracker.set_pipeline_stage("dev", "done")
                 break
 
             # Fluxo de Impedimentos: Tech Lead -> PO -> Humano -> Revisão PO -> Reinício
@@ -844,6 +879,8 @@ def run_squad_workflow(
             if loaded_rev.verdict == "approved":
                 tech_review = loaded_rev
                 wf.artifacts.append(str(rev_file))
+                active_tracker.set_pipeline_stage("tech-lead-review", "resumed")
+                active_tracker.update_agent("tech-lead-review", role="Tech Lead (Code Review)", status="resumed", phase="Retomado do checkpoint", percent=100)
                 wf.steps.append(
                     StepExecutionRecord(
                         agent="tech-lead-review",
@@ -855,9 +892,10 @@ def run_squad_workflow(
                 )
 
         if tech_review is None:
+            active_tracker.set_pipeline_stage("tech-lead-review", "running")
             for rev_cycle in range(1, max_tech_review_loops + 2):
                 t0_rev = time.perf_counter()
-                tl_rev_res = TechLeadAgent(llm, approver, repo=repo).review_code(
+                tl_rev_res = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker).review_code(
                     TechReviewInput(
                         demand_key=design.demand_key,
                         story=story,
@@ -890,15 +928,20 @@ def run_squad_workflow(
                     )
                 )
                 if tech_review.verdict == "approved":
+                    active_tracker.set_pipeline_stage("tech-lead-review", "done")
+                    active_tracker.add_event("tech-lead-review", "Code Review aprovado.", level="success")
                     break
                 if rev_cycle > max_tech_review_loops:
+                    active_tracker.set_pipeline_stage("tech-lead-review", "failed")
                     wf.status = "tech-lead-review:changes_requested"
                     wf.stopped_at = "tech-lead-review"
                     wf.gaps = [f"{f.id} [{f.severity}]: {f.title}" for f in tech_review.findings] or [tech_review.summary]
+                    active_tracker.finish_workflow(False, wf.status)
                     finalize_report()
                     return wf
 
                 arch_task = _archfix_task_from_findings(tech_review.findings, rev_cycle, list(ac_by_id.keys()))
+                active_tracker.add_event("tech-lead-review", f"Solicitados ajustes ({len(tech_review.findings)} achado(s)) -> {arch_task.id}.", level="warning")
                 arch_exec = execute_dev_waves(
                     story=story,
                     design=design,
@@ -912,6 +955,7 @@ def run_squad_workflow(
                     builder=builder,
                     run_build=run_build,
                     resume=False,
+                    tracker=active_tracker,
                 )
                 wf.usage.input_tokens += arch_exec.usage.input_tokens
                 wf.usage.output_tokens += arch_exec.usage.output_tokens
@@ -938,6 +982,8 @@ def run_squad_workflow(
         if loaded.verdict == "approved":
             qa_report = loaded
             wf.artifacts.append(str(qa_file))
+            active_tracker.set_pipeline_stage("qa-tester", "resumed")
+            active_tracker.update_agent("qa-tester", role="QA Tester", status="resumed", phase="Retomado do checkpoint", percent=100)
             wf.steps.append(
                 StepExecutionRecord(
                     agent="qa-tester",
@@ -949,10 +995,11 @@ def run_squad_workflow(
             )
 
     if qa_report is None:
+        active_tracker.set_pipeline_stage("qa-tester", "running")
         for cycle in range(1, max_qa_loops + 1):
             wf.qa_dev_cycles = cycle
             t0 = time.perf_counter()
-            tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build)
+            tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, tracker=active_tracker)
             qa_res = tester.run(
                 QATestInput(
                     demand_key=design.demand_key,
@@ -995,17 +1042,22 @@ def run_squad_workflow(
                 )
             )
             if qa_report.verdict == "approved":
+                active_tracker.set_pipeline_stage("qa-tester", "done")
+                active_tracker.add_event("qa-tester", f"Aprovado ({passed_cnt}/{len(qa_report.scenario_results)} cenários).", level="success")
                 break
 
             if cycle >= max_qa_loops:
+                active_tracker.set_pipeline_stage("qa-tester", "failed")
                 wf.status = "qa-tester:rejected_max_loops"
                 wf.stopped_at = "qa-tester"
                 wf.gaps = [f"{b.id}: {b.title}" for b in qa_report.bugs] or ["QA reprovou após o limite de ciclos"]
+                active_tracker.finish_workflow(False, wf.status)
                 finalize_report()
                 return wf
 
             # Loop QA → Dev: cria tarefa de bugfix em worktree/branch própria e faz merge na branch da demanda
             bug_task = _bugfix_task_from_bugs(qa_report.bugs, cycle, list(ac_by_id.keys()))
+            active_tracker.add_event("qa-tester", f"Reprovado ({len(qa_report.bugs)} bug(s)) -> {bug_task.id}.", level="warning")
             fix_exec = execute_dev_waves(
                 story=story,
                 design=design,
@@ -1019,6 +1071,7 @@ def run_squad_workflow(
                 builder=builder,
                 run_build=run_build,
                 resume=False,
+                tracker=active_tracker,
             )
             wf.usage.input_tokens += fix_exec.usage.input_tokens
             wf.usage.output_tokens += fix_exec.usage.output_tokens
@@ -1056,6 +1109,8 @@ def run_squad_workflow(
     if resume and acc_file.exists():
         acceptance = POAcceptance.model_validate_json(acc_file.read_text(encoding="utf-8"))
         wf.artifacts.append(str(acc_file))
+        active_tracker.set_pipeline_stage("po-acceptor", "resumed")
+        active_tracker.update_agent("po-acceptor", role="PO Acceptor", status="resumed", phase="Retomado do checkpoint", percent=100)
         wf.steps.append(
             StepExecutionRecord(
                 agent="po-acceptor",
@@ -1067,7 +1122,8 @@ def run_squad_workflow(
         )
     else:
         t0 = time.perf_counter()
-        acc_res = POAcceptorAgent(llm, approver).run(
+        active_tracker.set_pipeline_stage("po-acceptor", "running")
+        acc_res = POAcceptorAgent(llm, approver, tracker=active_tracker).run(
             POAcceptInput(
                 demand_key=design.demand_key,
                 story=story,
@@ -1114,13 +1170,18 @@ def run_squad_workflow(
         )
 
     if acceptance.decision != "accepted":
+        active_tracker.set_pipeline_stage("po-acceptor", "rejected")
         wf.status = "po-acceptor:rejected_delivery"
         wf.stopped_at = "po-acceptor"
         wf.gaps = acceptance.rejection_reasons
+        active_tracker.finish_workflow(False, wf.status)
         finalize_report()
         return wf
+    active_tracker.set_pipeline_stage("po-acceptor", "done")
+    active_tracker.add_event("po-acceptor", "Entrega homologada pelo PO.", level="success")
 
     # 6. Criação do Pull Request para Revisão Humana (SEM merge automático)
+    active_tracker.set_meta(current_stage="Abrindo Pull Request")
     pr_url, pr_file = gf.create_pull_request(
         demand=demand,
         story=story,
@@ -1136,10 +1197,16 @@ def run_squad_workflow(
 
     # 7. Aprendizado contínuo do RAG (L2 / L4 / L5)
     t0 = time.perf_counter()
+    active_tracker.set_pipeline_stage("rag-curator", "running")
+    active_tracker.update_agent("rag-curator", role="Curador RAG", status="running", phase="Atualizando KNOWLEDGE_BASE.md e índice", percent=50)
     curate_demand_knowledge(repo, story, design, dev_outputs, qa_report, acceptance)
     dt = time.perf_counter() - t0
     wf.learned_kb_path = str(repo / ".squad" / "KNOWLEDGE_BASE.md")
     wf.artifacts.append(wf.learned_kb_path)
+    active_tracker.update_agent("rag-curator", role="Curador RAG", status="done", phase="Concluído", percent=100)
+    active_tracker.set_pipeline_stage("rag-curator", "done")
+    active_tracker.add_event("rag-curator", "Memória RAG atualizada.", level="success")
+    active_tracker.finish_workflow(True)
     wf.steps.append(
         StepExecutionRecord(
             agent="rag-curator",

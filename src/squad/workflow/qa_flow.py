@@ -11,6 +11,7 @@ from squad.agents.qa_explorer.agent import QAExplorerAgent
 from squad.agents.qa_tester.agent import QATesterAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver
+from squad.core.events import QA_ONLY_WEIGHTS, ProgressTracker
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
 from squad.models import (
@@ -54,10 +55,11 @@ def run_qa_exploration(
     llm: LLMProvider,
     approver: Approver,
     out_dir: Path | None = None,
+    tracker: ProgressTracker | None = None,
 ) -> AgentResult[TestPlan]:
     repo = Path(repo).resolve()
     out = out_dir or repo / ".squad" / "demands" / design.demand_key
-    explorer = QAExplorerAgent(llm, approver, repo=repo)
+    explorer = QAExplorerAgent(llm, approver, repo=repo, tracker=tracker)
     inp = QAExploreInput(
         demand_key=design.demand_key,
         story=story,
@@ -82,10 +84,20 @@ def run_qa_and_acceptance(
     builder: BuildRunner | None = None,
     run_build: bool = True,
     out_dir: Path | None = None,
+    tracker: ProgressTracker | None = None,
 ) -> QAFlowResult:
     repo = Path(repo).resolve()
     out = out_dir or repo / ".squad" / "demands" / design.demand_key
     flow = QAFlowResult(demand_key=design.demand_key, status="done")
+    active_tracker = tracker or ProgressTracker(
+        demand_key=design.demand_key,
+        demand_title=story.summary,
+        repo_name=repo.name,
+        status_file=out / "live_status.json",
+        stage_weights=QA_ONLY_WEIGHTS,
+    )
+    if active_tracker.status_file is None:
+        active_tracker.status_file = out / "live_status.json"
 
     def account(r: AgentResult) -> None:
         flow.usage.input_tokens += r.usage.input_tokens
@@ -96,16 +108,22 @@ def run_qa_and_acceptance(
     if plan_path.exists():
         flow.test_plan = TestPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
         flow.artifacts.append(str(plan_path))
+        active_tracker.set_pipeline_stage("qa-explorer", "resumed")
+        active_tracker.update_agent("qa-explorer", status="resumed", phase="Retomado do checkpoint", percent=100)
     else:
-        exp = run_qa_exploration(story, design, repo, llm, approver, out_dir=out)
+        active_tracker.set_pipeline_stage("qa-explorer", "running")
+        exp = run_qa_exploration(story, design, repo, llm, approver, out_dir=out, tracker=active_tracker)
         account(exp)
         if exp.status != Status.DONE or exp.output is None:
             flow.status = f"{exp.agent}:{exp.status.value}"
             flow.stopped_at = exp.agent
             flow.gaps = exp.gaps or ([exp.feedback] if exp.feedback else [])
+            active_tracker.set_pipeline_stage("qa-explorer", exp.status.value)
+            active_tracker.finish_workflow(False, flow.status)
             return flow
         flow.test_plan = exp.output
         flow.artifacts.append(str(plan_path))
+        active_tracker.set_pipeline_stage("qa-explorer", "done")
 
     if dev_outputs is None:
         dev_outputs = [
@@ -114,7 +132,8 @@ def run_qa_and_acceptance(
             if not p.name.endswith(("_blocked.json", "_failed.json", "_rejected.json", "_impeded.json"))
         ]
 
-    tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build)
+    active_tracker.set_pipeline_stage("qa-tester", "running")
+    tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, tracker=active_tracker)
     qa_res = tester.run(
         QATestInput(
             demand_key=design.demand_key,
@@ -129,12 +148,16 @@ def run_qa_and_acceptance(
         flow.stopped_at = qa_res.agent
         flow.gaps = qa_res.gaps or ([qa_res.feedback] if qa_res.feedback else [])
         flow.artifacts.append(_save(out, f"05_qa-tester_{qa_res.status.value}.json", qa_res))
+        active_tracker.set_pipeline_stage("qa-tester", qa_res.status.value)
+        active_tracker.finish_workflow(False, flow.status)
         return flow
 
     flow.qa_report = qa_res.output
     flow.artifacts.append(_save(out, "05_qa_report.json", flow.qa_report))
+    active_tracker.set_pipeline_stage("qa-tester", "done" if flow.qa_report.verdict == "approved" else "failed")
 
-    po_acc = POAcceptorAgent(llm, approver)
+    active_tracker.set_pipeline_stage("po-acceptor", "running")
+    po_acc = POAcceptorAgent(llm, approver, tracker=active_tracker)
     acc_res = po_acc.run(
         POAcceptInput(
             demand_key=design.demand_key,
@@ -151,6 +174,8 @@ def run_qa_and_acceptance(
         flow.stopped_at = acc_res.agent
         flow.gaps = acc_res.gaps or ([acc_res.feedback] if acc_res.feedback else [])
         flow.artifacts.append(_save(out, f"06_po-acceptor_{acc_res.status.value}.json", acc_res))
+        active_tracker.set_pipeline_stage("po-acceptor", acc_res.status.value)
+        active_tracker.finish_workflow(False, flow.status)
         return flow
 
     flow.po_acceptance = acc_res.output
@@ -162,4 +187,9 @@ def run_qa_and_acceptance(
         flow.status = "po-acceptor:rejected_delivery"
         flow.stopped_at = "po-acceptor"
         flow.gaps = flow.po_acceptance.rejection_reasons
+        active_tracker.set_pipeline_stage("po-acceptor", "rejected")
+        active_tracker.finish_workflow(False, flow.status)
+        return flow
+    active_tracker.set_pipeline_stage("po-acceptor", "done")
+    active_tracker.finish_workflow(True)
     return flow
