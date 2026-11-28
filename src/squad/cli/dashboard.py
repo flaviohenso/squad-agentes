@@ -223,16 +223,18 @@ class TerminalDashboard:
     def _tick_loop(self) -> None:
         interval = 1.0 / max(1.0, self.refresh_hz)
         while not self._stop_event.wait(interval):
+            snap = self.tracker.snapshot()
             with self._lock:
                 if self._live is not None and not self._paused:
-                    self._live.update(render_live_dashboard(self.tracker.snapshot()), refresh=True)
+                    self._live.update(render_live_dashboard(snap), refresh=True)
 
     def start(self) -> None:
+        snap = self.tracker.snapshot()
         with self._lock:
             if self._live is not None:
                 return
             self._live = Live(
-                render_live_dashboard(self.tracker.snapshot()),
+                render_live_dashboard(snap),
                 console=self.console,
                 refresh_per_second=self.refresh_hz,
                 transient=False,
@@ -249,21 +251,23 @@ class TerminalDashboard:
                 self._live.stop()
 
     def resume(self) -> None:
+        snap = self.tracker.snapshot()
         with self._lock:
             self._paused = False
             if self._live is not None:
                 self._live.start()
-                self._live.update(render_live_dashboard(self.tracker.snapshot()), refresh=True)
+                self._live.update(render_live_dashboard(snap), refresh=True)
 
     def stop(self) -> None:
         self._stop_event.set()
         if self._ticker is not None:
             self._ticker.join(timeout=1.0)
             self._ticker = None
+        snap = self.tracker.snapshot()
         with self._lock:
             self._paused = False
             if self._live is not None:
-                self._live.update(render_live_dashboard(self.tracker.snapshot()), refresh=True)
+                self._live.update(render_live_dashboard(snap), refresh=True)
                 self._live.stop()
                 self._live = None
 

@@ -119,6 +119,9 @@ class ProgressTracker:
         stage_weights: dict[str, int] | None = None,
     ):
         self._lock = threading.RLock()
+        self._emit_lock = threading.Lock()
+        self._seq = 0
+        self._emitted_seq = -1
         self.status_file = Path(status_file) if status_file is not None else None
         self.stage_weights = dict(stage_weights or DEFAULT_WORKFLOW_WEIGHTS)
         now = time.time()
@@ -134,7 +137,8 @@ class ProgressTracker:
         )
         self._listeners: list[Callable[[SquadLiveState], None]] = []
         self._suspend_hooks: list[tuple[Callable[[], None], Callable[[], None]]] = []
-        self._persist_and_notify()
+        emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     def add_listener(self, cb: Callable[[SquadLiveState], None]) -> None:
         with self._lock:
@@ -152,8 +156,9 @@ class ProgressTracker:
             if self.state.status == "running":
                 self.state.status = "waiting_human"
             self.state.current_stage = reason
-            self._persist_and_notify()
+            emit_pause = self._prepare_emit_locked()
             hooks = list(self._suspend_hooks)
+        self._flush_emit(*emit_pause)
         for on_pause, _ in hooks:
             try:
                 on_pause()
@@ -165,7 +170,8 @@ class ProgressTracker:
             with self._lock:
                 if self.state.status == "waiting_human":
                     self.state.status = prev_status
-                self._persist_and_notify()
+                emit_resume = self._prepare_emit_locked()
+            self._flush_emit(*emit_resume)
             for _, on_resume in hooks:
                 try:
                     on_resume()
@@ -205,7 +211,8 @@ class ProgressTracker:
             if current_stage is not None:
                 self.state.current_stage = current_stage
             self._recompute_locked()
-            self._persist_and_notify()
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     def set_pipeline_stage(self, stage: str, status: str) -> None:
         with self._lock:
@@ -213,7 +220,8 @@ class ProgressTracker:
             if status == "running":
                 self.state.current_stage = stage
             self._recompute_locked()
-            self._persist_and_notify()
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     def register_dev_plan(self, tasks: list, waves: list[list]) -> None:
         """Pré-registra todas as tarefas Dev e suas ondas topológicas para visibilidade imediata."""
@@ -245,17 +253,20 @@ class ProgressTracker:
                     percent=0,
                 )
             self._recompute_locked()
-            self.add_event(
+            self._append_event_locked(
                 "tech-lead",
                 f"{len(tasks)} tarefa(s) Dev planejada(s) em {total_w} onda(s).",
                 level="info",
             )
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     def set_wave(self, wave_num: int, total_waves: int) -> None:
         with self._lock:
             self.state.current_wave = wave_num
             self.state.total_waves = max(self.state.total_waves, total_waves)
-            self._persist_and_notify()
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     def update_agent(
         self,
@@ -329,7 +340,19 @@ class ProgressTracker:
                 self.state.output_tokens += tout
                 self.state.cost_usd += cost
             self._recompute_locked()
-            self._persist_and_notify()
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
+
+    def _append_event_locked(
+        self,
+        agent: str,
+        message: str,
+        level: Literal["info", "success", "warning", "error"] = "info",
+    ) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        self.state.events.append(EventLogEntry(timestamp=ts, agent=agent, level=level, message=message))
+        if len(self.state.events) > 25:
+            self.state.events = self.state.events[-25:]
 
     def add_event(
         self,
@@ -338,11 +361,9 @@ class ProgressTracker:
         level: Literal["info", "success", "warning", "error"] = "info",
     ) -> None:
         with self._lock:
-            ts = datetime.now().strftime("%H:%M:%S")
-            self.state.events.append(EventLogEntry(timestamp=ts, agent=agent, level=level, message=message))
-            if len(self.state.events) > 25:
-                self.state.events = self.state.events[-25:]
-            self._persist_and_notify()
+            self._append_event_locked(agent, message, level)
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     def finish_workflow(self, ok: bool, summary: str = "") -> None:
         with self._lock:
@@ -353,7 +374,8 @@ class ProgressTracker:
             elif summary:
                 self.state.current_stage = summary
             self._recompute_locked(force_done=ok)
-            self._persist_and_notify()
+            emit_args = self._prepare_emit_locked()
+        self._flush_emit(*emit_args)
 
     @staticmethod
     def _infer_stage_key(agent: str) -> str:
@@ -402,22 +424,42 @@ class ProgressTracker:
         self.state.overall_percent = max(0, min(100, int(round((weighted / total_weight) * 100))))
         self.state.updated_at = time.time()
 
-    def _persist_and_notify(self) -> None:
-        if self.status_file is not None:
-            try:
-                self.status_file.parent.mkdir(parents=True, exist_ok=True)
-                payload = self.state.model_dump_json(indent=2)
-                tmp = self.status_file.with_suffix(".tmp")
-                tmp.write_text(payload, encoding="utf-8")
+    def _prepare_emit_locked(self) -> tuple[int, Path | None, SquadLiveState, list[Callable[[SquadLiveState], None]]]:
+        self._seq += 1
+        return (
+            self._seq,
+            self.status_file,
+            self.state.model_copy(deep=True),
+            list(self._listeners),
+        )
+
+    def _flush_emit(
+        self,
+        seq: int,
+        status_file: Path | None,
+        snap: SquadLiveState,
+        listeners: list[Callable[[SquadLiveState], None]],
+    ) -> None:
+        # Persiste e notifica fora de `self._lock` (serializado por `_emit_lock`) para evitar deadlock ABBA
+        # quando listeners com lock próprio (ex.: TerminalDashboard) chamam snapshot().
+        with self._emit_lock:
+            if seq <= self._emitted_seq:
+                return
+            self._emitted_seq = seq
+            if status_file is not None:
                 try:
-                    tmp.replace(self.status_file)
-                except OSError:
-                    self.status_file.write_text(payload, encoding="utf-8")
-            except Exception:
-                pass
-        snap = self.state.model_copy(deep=True)
-        for cb in list(self._listeners):
-            try:
-                cb(snap)
-            except Exception:
-                pass
+                    status_file.parent.mkdir(parents=True, exist_ok=True)
+                    payload = snap.model_dump_json(indent=2)
+                    tmp = status_file.with_suffix(".tmp")
+                    tmp.write_text(payload, encoding="utf-8")
+                    try:
+                        tmp.replace(status_file)
+                    except OSError:
+                        status_file.write_text(payload, encoding="utf-8")
+                except Exception:
+                    pass
+            for cb in listeners:
+                try:
+                    cb(snap)
+                except Exception:
+                    pass

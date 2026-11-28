@@ -1,0 +1,21 @@
+{
+  "key": "CLI-30",
+  "title": "Endpoint para reativação em lote de clientes",
+  "description": "Como consumidor administrativo da API de clientes (clientes-api), preciso de um endpoint dedicado PATCH /api/v1/clientes/reativar-lote no ClienteController para reativar múltiplos clientes em uma única chamada através do ClienteService e ClienteRepository, reduzindo dezenas de requisições individuais em rotinas operacionais de retorno de clientes.\n\nRegras de negócio e escopo:\n- Recebe JSON {\"ids\": [1, 2, 3]} via novo record DTO `ClienteReativacaoLoteRequest` com validações Bean Validation (`@NotEmpty`, `@Size(max = 100)` e itens `@NotNull`).\n- Desduplicar IDs repetidos preservando a ordem da primeira ocorrência antes do processamento.\n- Operação atômica (`@Transactional`): buscar os registros em lote via `ClienteRepository.findAllById` (evitando consultas unitárias N+1); se qualquer ID informado não existir na base, nenhum cliente deve ser alterado e a API deve retornar HTTP 404 Not Found no formato ProblemDetail (via `ClienteNaoEncontradoException`).\n- Idempotência: clientes que já estejam com `ativo=true` devem permanecer ativos normalmente sem gerar erro.\n- Em caso de sucesso, retorna HTTP 200 OK com o novo record DTO `ClienteReativacaoLoteResponse(int totalProcessados, List<Long> idsReativados)` contendo o total de IDs únicos processados e a lista de IDs únicos reativados/processados no lote.\n\nMétrica de sucesso esperada:\n- Permitir reativar até 100 clientes em uma única requisição atômica (substituindo N chamadas individuais por 1 chamada consolidada).\n\nFora de escopo e requisitos não funcionais:\n- Não alterar schema de banco/Flyway nem alterar o comportamento dos endpoints existentes (`PATCH /api/v1/clientes/{id}/reativar` e `PATCH /api/v1/clientes/inativar-lote`).\n- Manter o padrão aberto atual da API, sem autenticação adicional, rate limit ou processamento assíncrono em fila nesta demanda.\n- Não registrar PII (como e-mails completos) em logs de erro ou auditoria.",
+  "issue_type": "Story",
+  "priority": "Medium",
+  "reporter": "Time de Produto",
+  "labels": [
+    "clientes",
+    "api",
+    "clientes-api",
+    "lote"
+  ],
+  "acceptance_criteria": [
+    "PATCH /api/v1/clientes/reativar-lote com lista válida de IDs existentes (ativos ou inativos) deve garantir ativo=true para todos e retornar HTTP 200 OK com ClienteReativacaoLoteResponse contendo totalProcessados e idsReativados.",
+    "PATCH /api/v1/clientes/reativar-lote incluindo clientes que já estavam ativos deve manter ativo=true de forma idempotente e retornar HTTP 200 OK.",
+    "PATCH /api/v1/clientes/reativar-lote contendo ao menos um ID inexistente deve abortar a operação atomicamente (sem alterar nenhum cliente) e retornar HTTP 404 Not Found em ProblemDetail.",
+    "PATCH /api/v1/clientes/reativar-lote com payload inválido (lista ausente, vazia, com item nulo ou com mais de 100 IDs) deve retornar HTTP 400 Bad Request.",
+    "PATCH /api/v1/clientes/reativar-lote com IDs duplicados no mesmo payload deve desduplicar mantendo a ordem da primeira ocorrência, processar cada cliente uma única vez e retornar HTTP 200 OK."
+  ]
+}

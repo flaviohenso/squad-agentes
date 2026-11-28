@@ -208,3 +208,43 @@ def test_cli_approver_accepts_optional_tracker():
     tracker = ProgressTracker(demand_key="CLI-84")
     app_cli = CLIApprover(tracker=tracker)
     assert app_cli.tracker is tracker
+
+
+def test_terminal_dashboard_high_concurrency_no_deadlock(tmp_path: Path):
+    """Regressão de deadlock ABBA entre TerminalDashboard._tick_loop e ProgressTracker.update_agent."""
+    tracker = ProgressTracker(
+        demand_key="CLI-85",
+        demand_title="Stress concorrência",
+        status_file=tmp_path / "live_status.json",
+    )
+    tasks = [DevTask(id=f"T{i}", title=f"Task {i}", description="d") for i in range(1, 6)]
+    tracker.register_dev_plan(tasks, [tasks])
+
+    console = Console(file=StringIO(), width=120, force_terminal=False)
+    dash = TerminalDashboard(tracker, console=console, refresh_hz=60.0)
+    errors: list[Exception] = []
+
+    def _worker(tid: int) -> None:
+        try:
+            for pct in range(5, 101, 5):
+                tracker.update_agent(
+                    f"dev-t{tid}",
+                    status="running" if pct < 100 else "done",
+                    phase=f"Etapa {pct}%",
+                    percent=pct,
+                )
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    with dash:
+        threads = [threading.Thread(target=_worker, args=(i,)) for i in range(1, 6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+            assert not t.is_alive(), "Deadlock detectado entre ProgressTracker e TerminalDashboard"
+
+    assert not errors
+    snap = tracker.snapshot()
+    assert snap.devs_done == 5
+    assert snap.devs_running == 0
