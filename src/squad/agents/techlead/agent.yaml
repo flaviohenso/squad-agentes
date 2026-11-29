@@ -2,6 +2,8 @@ name: tech-lead
 role: Tech Lead (desenho técnico)
 description: Projeta a solução para APIs Java 21 / Spring Boot 4 respeitando a arquitetura existente e quebra o trabalho em tarefas para os desenvolvedores, além de preparar o handoff para os QAs.
 require_approval: true
+tier: reasoning
+readiness_tier: fast
 skills:
   - name: api-design-and-code-reviewer
     mode: always

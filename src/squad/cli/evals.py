@@ -46,13 +46,24 @@ def run_eval_cmd(
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     model: str | None = typer.Option(None, "--model", help="Modelo do LLM"),
     effort: str | None = typer.Option(None, "--effort", help="Esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(False, "--cache/--no-cache", help="Habilitar cache local de LLM durante o eval (padrão: desabilitado para medição real)"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar Maven nos casos de eval"),
     baseline: Path | None = typer.Option(None, "--baseline", exists=True, dir_okay=False, help="Arquivo JSON de run anterior para comparar regressões"),
     out_dir: Path | None = typer.Option(None, "--out-dir", help="Diretório para salvar os relatórios .json/.md (padrão: .squad/evals)"),
 ) -> None:
     """Executa casos de AI Evals em cópia isolada do repositório e gera relatório quantitativo."""
     s = load_eval_suite(suite)
-    llm = create_llm_provider(provider=provider, default_model=model, effort=effort)
+    try:
+        llm = create_llm_provider(
+            provider=provider,
+            default_model=model,
+            effort=effort,
+            profile=profile,
+            enable_cache=cache,
+        )
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
     target_out = out_dir or (Path.cwd() / ".squad" / "evals")
     report, saved = run_eval_suite(
         s,
@@ -65,6 +76,7 @@ def run_eval_cmd(
         provider_label=provider,
         model_label=model or "",
         effort_label=effort or "",
+        profile_label=profile or (llm.router.profile if getattr(llm, "router", None) else ""),
         out_dir=target_out,
     )
     comp = None

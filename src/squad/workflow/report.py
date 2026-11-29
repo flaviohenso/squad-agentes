@@ -449,9 +449,15 @@ def generate_delivery_report(
         + (f" (cache: `{wf.usage.cache_read_tokens:,}`)" if wf.usage.cache_read_tokens else "")
         + f" / Saída: `{wf.usage.output_tokens:,}`"
         + (f" (thinking: `{wf.usage.thinking_tokens:,}`)" if wf.usage.thinking_tokens else "")
+        + (f" | Local Cache Hits: `{wf.usage.local_cache_hits}`" if wf.usage.local_cache_hits else "")
         + " |",
         f"| **Tempo de Execução (Nesta Sessão)** | `{total_duration:.1f}s` | Soma do tempo de execução dos agentes acionados |",
     ]
+    if wf.usage.models_used:
+        md.append(
+            f"| **Modelos / Esforços Utilizados** | `{', '.join(wf.usage.models_used)}` | "
+            f"Roteamento efetivo aplicado na sessão |"
+        )
     if wf.branch_name or wf.git_strategy:
         md.append(
             f"| **Versionamento Git (`{wf.git_strategy or 'gitflow'}`)** | `{wf.branch_name}` | "
@@ -1145,6 +1151,8 @@ def format_terminal_summary(
     tok_extras: list[str] = []
     if wf.usage.cache_read_tokens:
         tok_extras.append(f"Cache: {wf.usage.cache_read_tokens:,}")
+    if wf.usage.local_cache_hits:
+        tok_extras.append(f"Cache Local: {wf.usage.local_cache_hits} hit(s)")
     if wf.usage.thinking_tokens:
         tok_extras.append(f"Thinking: {wf.usage.thinking_tokens:,}")
     extra_str = f" [{' | '.join(tok_extras)}]" if tok_extras else ""
@@ -1152,6 +1160,8 @@ def format_terminal_summary(
         f"  • Consumo Total de Tokens : {total_tokens:,} tokens "
         f"(Input: {wf.usage.input_tokens:,} | Output: {wf.usage.output_tokens:,}){extra_str}"
     )
+    if wf.usage.models_used:
+        lines.append(f"  • Modelos / Esforços      : {', '.join(wf.usage.models_used)}")
     lines.append(f"  • Tempo de Execução Ativo : {total_duration:.1f}s  |  Ciclos QA ↔ Dev: {wf.qa_dev_cycles}")
     active_steps = [s for s in steps if (s.input_tokens + s.output_tokens) > 0]
     if active_steps:

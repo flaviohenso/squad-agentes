@@ -205,9 +205,18 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         self._emit_progress(status="running", phase="Coletando contexto e arquivos-alvo", percent=25)
         base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
         prompt = base_prompt
+        delta_prompt: str | None = None
+        active_session: str | None = None
+        last_route: tuple[str | None, str | None] | None = None
+        sys_prompt = self.system_prompt(data)
         in_worktree = self.repo != self.meta_repo
         max_attempts = self.config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
+            stage = "retry" if (attempt == max_attempts and attempt > 1) else "execute"
+            cur_route = self._resolve_route(stage)
+            if last_route is not None and cur_route != last_route:
+                active_session = None
+            last_route = cur_route
             try:
                 self._emit_progress(
                     status="running" if attempt == 1 else "retrying",
@@ -216,14 +225,26 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
+                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
+                resp = self._complete(
+                    delta_prompt if use_session else prompt,
+                    system=sys_prompt,
+                    stage=stage,
+                    session_id=use_session,
+                    persist_session=(max_attempts > 1),
+                    fallback_prompt=prompt if use_session else None,
+                    bypass_cache=(attempt > 1),
+                )
+                if resp.session_id:
+                    active_session = resp.session_id
                 self._record_usage(usage, resp)
                 out = self.OutputModel.model_validate(extract_json(resp.text))
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
 
             if out.execution_status == "impeded":
@@ -258,11 +279,12 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 err_msg = str(e)
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = (
-                    f"{base_prompt}\n\nFalha ao aplicar `changes`: {err_msg}\n"
+                delta_prompt = (
+                    f"Falha ao aplicar `changes`: {err_msg}\n"
                     "Corrija `path` ou os blocos `edits` (use texto literal exato do arquivo atual com 2-3 linhas de contexto) "
                     "e responda apenas JSON válido."
                 )
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
 
             target_tests = (
@@ -322,8 +344,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
             build_err = f"Falha no build/test (código {build.returncode}):\n{build.output}"
             errors = [build_err]
             prev_files = _format_failed_attempt_changes(snap, out.changes)
-            prompt = (
-                f"{base_prompt}\n\n"
+            delta_prompt = (
                 f"## Tentativa anterior que falhou no build/testes\n{prev_files[:12000]}\n\n"
                 f"## Saída de erro do Maven (`mvn test`)\n{build.output}\n\n"
                 "Os arquivos no workspace foram restaurados ao estado original antes desta tentativa; "
@@ -331,6 +352,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 "Corrija os arquivos em `changes` (lembrando de atualizar mocks `when(...)`/`verify(...)` de testes existentes "
                 "se alterou assinatura/sobrecarga chamada no Controller/Service). Responda imediatamente apenas com o JSON válido."
             )
+            prompt = f"{base_prompt}\n\n{delta_prompt}"
         return None, errors
 
 

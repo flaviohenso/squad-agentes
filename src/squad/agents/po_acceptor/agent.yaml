@@ -3,6 +3,8 @@ role: Product Owner (Aceite Final)
 description: Analisa o relatório de testes dos QAs (QAReport) em confronto com a história refinada e os critérios de aceite originais para aprovar ou rejeitar a entrega da demanda.
 require_approval: true
 llm_readiness: false
+tier: fast
+readiness_tier: fast
 skills:
   - name: acceptance-criteria
     mode: always

@@ -553,8 +553,29 @@ Permite rodar demandas *golden* definidas em [`evals/suite.yaml`](../evals/suite
 | Subcomando | Para que serve | Exemplo |
 | :--- | :--- | :--- |
 | **`eval list`** | Lista os casos da suíte YAML com tags, budgets de tokens e limites de ondas/tempo. | `uv run squad eval list` |
-| **`eval run`** | Executa os casos (filtráveis por `--case` ou `--tag`) em cópia isolada, gera `.json`/`.md` em `.squad/evals/` e compara com `--baseline` se informado. | `uv run squad eval run --repo ~/clientes-api --tag smoke --effort low` |
+| **`eval run`** | Executa os casos (filtráveis por `--case` ou `--tag`) em cópia isolada, gera `.json`/`.md` em `.squad/evals/` e compara com `--baseline` se informado. Suporta `--profile` e `--cache/--no-cache` (padrão: `--no-cache` para medição real). | `uv run squad eval run --repo ~/clientes-api --tag smoke --profile eco` |
 | **`eval compare <base.json> <cur.json>`** | Compara dois runs salvos (`0` tokens), destacando deltas e falhando (exit `1`) se houver regressão (`PASS -> FAIL` ou alta > 20% em tokens). | `uv run squad eval compare .squad/evals/base.json .squad/evals/cur.json` |
+
+---
+
+### 11.9 Roteamento de Modelos por Papel (`squad models ...`) e Cache Persistente (`squad cache ...`)
+
+Implementado em [`routing.py`](../src/squad/core/routing.py) e [`cache.py`](../src/squad/core/cache.py), cada agente declara seu **tier semântico** em `agent.yaml` (`fast`, `balanced` ou `reasoning`) e `readiness_tier: fast`:
+
+- **Precedência de resolução:** `--model`/`--effort` da CLI `>` override por papel em `~/.squad/models.yaml` `>` override no `agent.yaml` `>` mapa do provedor em `~/.squad/models.yaml` `>` defaults internos (`claude`: `haiku/low`, `sonnet/medium`, `opus/high`; `agy`: modelo padrão da sessão calibrado em `low`/`low`/`medium`, reservando `high` para `--profile quality`).
+- **Perfis (`--profile` ou `SQUAD_PROFILE`):** `eco` (menor custo/esforço `low`), `balanced` (padrão) e `quality` (eleva tiers principais para `reasoning`/`high`, mantendo `readiness` enxuto).
+- **Escalonamento no último retry:** `dev` possui `escalate_tier_on_retry: true`, elevando `balanced → reasoning` apenas se esgotar tentativas intermediárias.
+- **Cache em 3 níveis:**
+  1. **Prefix Caching automático:** prompts posicionam blocos estáticos (`system_prompt`, RAG e JSON Schema) antes da entrada dinâmica.
+  2. **Sessões persistentes de retry:** tentativas de correção reutilizam `--conversation <id>` (`agy`) ou `--resume <id>` (`claude`) enviando apenas o delta do erro (com fallback automático stateless se a sessão expirar ou se o tier escalar).
+  3. **Cache local SQLite (`~/.squad/llm_cache.db`):** indexado por `SHA-256(provider, model, effort, repo_fingerprint, system, prompt)` com TTL configurável (`SQUAD_CACHE_TTL_HOURS`, padrão `24h`) e invalidação automática sempre que qualquer arquivo indexado do repositório mudar. Ativo por padrão em `run-*` (`--cache/--no-cache`) e desativado por padrão em `eval run`.
+
+| Subcomando | Para que serve | Exemplo |
+| :--- | :--- | :--- |
+| **`models show`** | Exibe a matriz efetiva de `(papel, etapa, tier, modelo, effort, origem)` para o provedor e perfil escolhidos. | `uv run squad models show --provider claude --profile eco` |
+| **`models init`** | Gera o arquivo modelo `~/.squad/models.yaml` para customização de tiers e overrides por papel (`--force` para sobrescrever). | `uv run squad models init` |
+| **`cache stats`** | Exibe quantidade de entradas, hits, tokens economizados, tamanho em disco e TTL do cache SQLite. | `uv run squad cache stats` |
+| **`cache clear`** | Remove todas as entradas armazenadas no cache local persistente. | `uv run squad cache clear` |
 
 ---
 
@@ -614,8 +635,12 @@ Dentro do repositório alvo da API:
 
 | Variável | Onde é lida | Finalidade |
 | :--- | :--- | :--- |
-| **`SQUAD_PROVIDER`** | [`llm.py`](../src/squad/core/llm.py#L301) | Define provedor padrão (`agy` ou `claude`) quando `--provider` está em `auto`. |
-| **`SQUAD_EFFORT`** | [`llm.py`](../src/squad/core/llm.py#L302) | Define o nível padrão de esforço/raciocínio (`low`, `medium` ou `high`) quando `--effort` não é informado na CLI. |
+| **`SQUAD_PROVIDER`** | [`llm.py`](../src/squad/core/llm.py#L429) | Define provedor padrão (`agy` ou `claude`) quando `--provider` está em `auto`. |
+| **`SQUAD_EFFORT`** | [`llm.py`](../src/squad/core/llm.py#L430) | Define o nível padrão de esforço/raciocínio (`low`, `medium` ou `high`) quando `--effort` não é informado na CLI. |
+| **`SQUAD_PROFILE`** | [`routing.py`](../src/squad/core/routing.py#L170) | Define o perfil padrão de roteamento (`eco`, `balanced` ou `quality`) quando `--profile` não é informado na CLI. |
+| **`SQUAD_MODELS_CONFIG`** | [`routing.py`](../src/squad/core/routing.py#L95) | Sobrescreve o caminho padrão `~/.squad/models.yaml`. |
+| **`SQUAD_CACHE_DB`** | [`cache.py`](../src/squad/core/cache.py#L37) | Sobrescreve o caminho padrão do banco SQLite de cache (`~/.squad/llm_cache.db`). |
+| **`SQUAD_CACHE_TTL_HOURS`** | [`cache.py`](../src/squad/core/cache.py#L42) | Define o TTL em horas das entradas do cache local (padrão: `24`). |
 | **`SQUAD_WORKSPACE_FILE`** | [`workspace.py`](../src/squad/rag/workspace.py#L42) | Sobrescreve o caminho de `.squad/workspace.json` (útil para isolar catálogos por cliente/time ou em testes). |
 | **`SQUAD_SKILLS_DIR`** | [`config.py`](../src/squad/core/config.py#L25) | Sobrescreve o diretório padrão da biblioteca `skills/`. |
 | **`SQUAD_TELEGRAM_BOT_TOKEN`** | [`remote.py`](../src/squad/core/remote.py#L58) | Token do bot gerado no `@BotFather` (tem precedência sobre `~/.squad/telegram.yaml`). |
@@ -626,7 +651,7 @@ Dentro do repositório alvo da API:
 
 ### 13.3 Suíte de Testes Automatizados
 
-O projeto conta com **21 arquivos de teste (`128` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados e framework de AI Evals:
+O projeto conta com **22 arquivos de teste (`138` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry e cache local SQLite (`LLMCache`):
 
 ```bash
 # Linux / macOS

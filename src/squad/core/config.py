@@ -57,8 +57,13 @@ class AgentConfig(BaseModel):
     name: str
     role: str
     description: str = ""
-    model: str | None = None  # modelo da execução principal
+    tier: str = "balanced"  # fast | balanced | reasoning
+    readiness_tier: str = "fast"  # tier usado em readiness/present
+    model: str | None = None  # override explícito de modelo da execução principal
+    effort: str | None = None  # override explícito de esforço da execução principal
     readiness_model: str | None = None  # modelo barato para o readiness check
+    readiness_effort: str | None = None  # esforço para readiness/present
+    escalate_tier_on_retry: bool = False  # eleva tier na retentativa final se falhar
     llm_readiness: bool = True  # se False, pula chamada LLM de DoR (mantém validação Pydantic)
     require_approval: bool = True
     max_retries: int = 1  # retentativas de validação de saída

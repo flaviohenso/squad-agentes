@@ -4,15 +4,15 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from squad.models import ImpedimentReport
 
 from .approval import Approver, Decision, Presentation
 from .config import AgentConfig, load_agent_config
-from .llm import LLMError, LLMProvider, LLMResponse, extract_json
+from .llm import LLMError, LLMProvider, LLMResponse, call_llm, extract_json
 
 if TYPE_CHECKING:
     from .events import ProgressTracker
@@ -34,21 +34,33 @@ class Usage(BaseModel):
     output_tokens: int = 0
     thinking_tokens: int = 0
     cache_read_tokens: int = 0
+    local_cache_hits: int = 0
     cost_usd: float = 0.0
+    models_used: list[str] = Field(default_factory=list)
 
     def add(self, r: LLMResponse) -> None:
         self.input_tokens += r.input_tokens
         self.output_tokens += r.output_tokens
         self.thinking_tokens += r.thinking_tokens
         self.cache_read_tokens += r.cache_read_tokens
+        if r.cache_hit_local:
+            self.local_cache_hits += 1
         self.cost_usd += r.cost_usd
+        if r.model_used:
+            label = f"{r.model_used}({r.effort_used})" if r.effort_used else r.model_used
+            if label not in self.models_used:
+                self.models_used.append(label)
 
     def merge(self, other: "Usage") -> None:
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.thinking_tokens += other.thinking_tokens
         self.cache_read_tokens += other.cache_read_tokens
+        self.local_cache_hits += other.local_cache_hits
         self.cost_usd += other.cost_usd
+        for m in other.models_used:
+            if m not in self.models_used:
+                self.models_used.append(m)
 
 
 class AgentResult(BaseModel, Generic[TOut]):
@@ -121,13 +133,108 @@ class BaseAgent(Generic[TIn, TOut]):
         """Gancho: contexto extra (ex.: RAG) injetado no prompt de execução. Padrão: nenhum."""
         return ""
 
+    def _repo_fingerprint(self) -> str:
+        from squad.core.cache import compute_repo_fingerprint
+
+        target = getattr(self, "meta_repo", None) or getattr(self, "repo", None)
+        return compute_repo_fingerprint(target if isinstance(target, Path) else None)
+
+    def _resolve_route(
+        self,
+        stage: Literal["execute", "readiness", "present", "review", "retry"] = "execute",
+    ) -> tuple[str | None, str | None]:
+        c = self.config
+        router = getattr(self.llm, "router", None)
+        if stage in ("readiness", "present"):
+            if router is not None:
+                r = router.resolve(
+                    c.name,
+                    stage=stage,
+                    default_tier=c.readiness_tier,
+                    agent_model=c.readiness_model,
+                    agent_effort=c.readiness_effort,
+                )
+                return r.model, r.effort
+            return c.readiness_model, c.readiness_effort
+
+        if router is not None:
+            r = router.resolve(
+                c.name,
+                stage=stage,
+                default_tier=c.tier,
+                agent_model=c.model,
+                agent_effort=c.effort,
+                escalate_on_retry=(stage == "retry" and c.escalate_tier_on_retry),
+            )
+            return r.model, r.effort
+        return c.model, c.effort
+
+    def _complete(
+        self,
+        prompt: str,
+        *,
+        system: str | None,
+        stage: Literal["execute", "readiness", "present", "review", "retry"] = "execute",
+        session_id: str | None = None,
+        persist_session: bool = False,
+        fallback_prompt: str | None = None,
+        bypass_cache: bool = False,
+    ) -> LLMResponse:
+        model, effort = self._resolve_route(stage)
+        repo_fp = self._repo_fingerprint() if getattr(self.llm, "cache", None) is not None else ""
+        if session_id:
+            try:
+                return call_llm(
+                    self.llm,
+                    prompt,
+                    system=system,
+                    model=model,
+                    effort=effort,
+                    session_id=session_id,
+                    persist_session=persist_session,
+                    repo_fingerprint=repo_fp,
+                    bypass_cache=True,
+                )
+            except LLMError:
+                if fallback_prompt is None:
+                    raise
+                return call_llm(
+                    self.llm,
+                    fallback_prompt,
+                    system=system,
+                    model=model,
+                    effort=effort,
+                    session_id=None,
+                    persist_session=persist_session,
+                    repo_fingerprint=repo_fp,
+                    bypass_cache=bypass_cache,
+                )
+        return call_llm(
+            self.llm,
+            prompt,
+            system=system,
+            model=model,
+            effort=effort,
+            session_id=None,
+            persist_session=persist_session,
+            repo_fingerprint=repo_fp,
+            bypass_cache=bypass_cache,
+        )
+
     def build_task_prompt(self, data: TIn, feedback: str = "") -> str:
+        """Monta prompt otimizado para Automatic Prefix Caching (bloco estático primeiro, entrada dinâmica por último)."""
         schema = json.dumps(self.OutputModel.model_json_schema(), ensure_ascii=False)
         extra = f"\n\nInstruções adicionais do aprovador: {feedback}" if feedback else ""
         ctx = self.gather_context(data)
-        ctx = f"\n\n## Contexto do repositório (RAG)\n{ctx}" if ctx else ""
-        return (f"## Entrada\n{data.model_dump_json(indent=2)}{ctx}{extra}\n\n"
-                f"Produza o artefato do seu papel como JSON válido conforme este JSON Schema:\n{schema}")
+        parts: list[str] = []
+        if ctx:
+            parts.append(f"## Contexto do repositório (RAG)\n{ctx}")
+        parts.append(
+            "## Contrato de saída (JSON Schema)\n"
+            f"Produza o artefato do seu papel como JSON válido conforme este JSON Schema:\n{schema}"
+        )
+        parts.append(f"## Entrada\n{data.model_dump_json(indent=2)}{extra}")
+        return "\n\n".join(parts)
 
     # ---------- etapas ----------
     def check_readiness(self, data: BaseModel, usage: Usage) -> list[str]:
@@ -144,8 +251,11 @@ class BaseAgent(Generic[TIn, TOut]):
             + f"\n\n## Entrada\n{data.model_dump_json(indent=2)}\n\n"
             'Responda JSON: {"ready": bool, "gaps": ["pergunta/lacuna objetiva", ...]}'
         )
-        resp = self.llm.complete(prompt, system="Você é um verificador de readiness. Responda apenas JSON.",
-                                 model=self.config.readiness_model)
+        resp = self._complete(
+            prompt,
+            system="Você é um verificador de readiness. Responda apenas JSON.",
+            stage="readiness",
+        )
         self._record_usage(usage, resp)
         verdict = extract_json(resp.text)
         gaps = [str(g) for g in verdict.get("gaps", [])]
@@ -158,7 +268,7 @@ class BaseAgent(Generic[TIn, TOut]):
             "Apresente-se ao time: resuma seu entendimento da demanda, o plano de atividades e os entregáveis. "
             'Responda JSON: {"understanding": str, "plan": [str], "deliverables": [str]}'
         )
-        resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.readiness_model)
+        resp = self._complete(prompt, system=self.system_prompt(data), stage="present")
         self._record_usage(usage, resp)
         p = extract_json(resp.text)
         return Presentation(agent=self.config.name, role=self.config.role,
@@ -174,17 +284,23 @@ class BaseAgent(Generic[TIn, TOut]):
         extra_context: str = "",
         trigger_text: str = "",
         tracker_agent: str | None = None,
+        stage: Literal["execute", "review"] = "execute",
     ) -> tuple[BaseModel | None, list[str]]:
-        """Executa uma tarefa JSON tipada auxiliar reutilizando retries e validação Pydantic."""
+        """Executa uma tarefa JSON tipada auxiliar reutilizando retries, prefix caching e sessão persistente."""
         errors: list[str] = []
         schema = json.dumps(output_model.model_json_schema(), ensure_ascii=False)
-        ctx = f"\n\n## Contexto do repositório (RAG)\n{extra_context}" if extra_context else ""
-        base_prompt = (
-            f"## Tarefa\n{instruction}\n\n"
-            f"## Entrada\n{input_data.model_dump_json(indent=2)}{ctx}\n\n"
+        parts: list[str] = [f"## Tarefa\n{instruction}"]
+        if extra_context:
+            parts.append(f"## Contexto do repositório (RAG)\n{extra_context}")
+        parts.append(
+            "## Contrato de saída (JSON Schema)\n"
             f"Produza a resposta como JSON válido conforme este JSON Schema:\n{schema}"
         )
+        parts.append(f"## Entrada\n{input_data.model_dump_json(indent=2)}")
+        base_prompt = "\n\n".join(parts)
         prompt = base_prompt
+        delta_prompt: str | None = None
+        active_session: str | None = None
         sys_prompt = self.system_prompt(input_data, extra_text=trigger_text)
         max_attempts = self.config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
@@ -197,14 +313,26 @@ class BaseAgent(Generic[TIn, TOut]):
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                resp = self.llm.complete(prompt, system=sys_prompt, model=self.config.model)
+                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
+                resp = self._complete(
+                    delta_prompt if use_session else prompt,
+                    system=sys_prompt,
+                    stage=stage,
+                    session_id=use_session,
+                    persist_session=(max_attempts > 1),
+                    fallback_prompt=prompt if use_session else None,
+                    bypass_cache=(attempt > 1),
+                )
+                if resp.session_id:
+                    active_session = resp.session_id
                 self._record_usage(usage, resp, agent_name=tracker_agent)
                 return output_model.model_validate(extract_json(resp.text)), []
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
         return None, errors
 
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
@@ -212,8 +340,17 @@ class BaseAgent(Generic[TIn, TOut]):
         self._emit_progress(status="running", phase="Coletando contexto RAG", percent=45)
         base_prompt = self.build_task_prompt(data, feedback)
         prompt = base_prompt
+        delta_prompt: str | None = None
+        active_session: str | None = None
+        last_route: tuple[str | None, str | None] | None = None
+        sys_prompt = self.system_prompt(data)
         max_attempts = self.config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
+            stage: Literal["execute", "retry"] = "retry" if (attempt == max_attempts and attempt > 1) else "execute"
+            cur_route = self._resolve_route(stage)
+            if last_route is not None and cur_route != last_route:
+                active_session = None
+            last_route = cur_route
             try:
                 self._emit_progress(
                     status="running" if attempt == 1 else "retrying",
@@ -222,7 +359,18 @@ class BaseAgent(Generic[TIn, TOut]):
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
+                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
+                resp = self._complete(
+                    delta_prompt if use_session else prompt,
+                    system=sys_prompt,
+                    stage=stage,
+                    session_id=use_session,
+                    persist_session=(max_attempts > 1),
+                    fallback_prompt=prompt if use_session else None,
+                    bypass_cache=(attempt > 1),
+                )
+                if resp.session_id:
+                    active_session = resp.session_id
                 self._record_usage(usage, resp)
                 self._emit_progress(status="running", phase="Validando saída estruturada", percent=90)
                 return self.OutputModel.model_validate(extract_json(resp.text)), []
@@ -230,7 +378,8 @@ class BaseAgent(Generic[TIn, TOut]):
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
         return None, errors
 
     # ---------- orquestração do agente ----------

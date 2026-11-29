@@ -15,8 +15,10 @@ Sistema multi-agente de engenharia de software em Python (`>= 3.11`) que simula 
   - Devs e QA Tester aplicam modificações localizadas (`edits` / diff unificado tolerante) preservando CRLF/LF, com validação atômica em memória, build obrigatório `mvn -B test` e rollback automático via snapshot em caso de falha.
 - **Dashboard Live no Terminal (`rich.Live`) & Canal Remoto Telegram (Opcional / Fail-Safe):**
   - Acompanhamento em tempo real do progresso por etapa, onda e tarefa Dev na CLI, com espelhamento opcional via **Telegram Bot API** (100% gratuito, long-polling outbound sem túnel nem Meta Business, com aprovação de gates pelo celular e fallback automático para o terminal se a rede corporativa bloquear).
-- **Suporte Multi-LLM (`agy` e `claude`):**
+- **Suporte Multi-LLM (`agy` e `claude`), Roteamento por Papel e Cache Persistente em 3 Níveis:**
   - `--provider auto | agy | claude` (ou `SQUAD_PROVIDER`), rodando sem tools em runtime para economizar tokens e manter determinismo.
+  - **Roteamento por Papel e Perfis (`--profile eco | balanced | quality`):** 3 tiers semânticos (`fast`, `balanced`, `reasoning`) configuráveis em `~/.squad/models.yaml` (`squad models show|init`), com escalonamento automático no último retry do Dev.
+  - **Cache Persistente em 3 Níveis:** ordenação estática→dinâmica para *Automatic Prefix Caching*, sessões persistentes de retry com delta (`--conversation`/`--resume`) com fallback stateless, e cache local SQLite (`~/.squad/llm_cache.db`, `--cache/--no-cache`, `squad cache stats|clear`) invalidado automaticamente pelo fingerprint do repositório.
 - **RAG Local Determinístico (`tree-sitter-java` + SQLite FTS5 BM25) & Roteamento Multi-Repo (`squad workspace`):**
   - Indexa AST Java, grafo de impacto transitivo e endpoints REST com `0` tokens, identificando automaticamente quais APIs do catálogo são afetadas sem precisar informar `--repo`.
 - **Relatório Completo de Entrega (`RELATORIO_ENTREGA.md`):**
@@ -38,27 +40,29 @@ Sistema multi-agente de engenharia de software em Python (`>= 3.11`) que simula 
 # 1. Sincronizar ambiente Python via uv
 uv sync
 
-# 2. Rodar a suíte de testes automatizados (128 testes)
+# 2. Rodar a suíte de testes automatizados (138 testes)
 uv run pytest -q
 
 # 3. Registrar ou escanear seus repositórios de APIs Java (fora da pasta Agentes)
 uv run squad workspace add /caminho/para/clientes-api
 
-# 4. Executar uma demanda ponta a ponta (JSON, .txt, .md ou .xml do Jira)
-uv run squad run-workflow examples/demands/CLI-26-contagem-clientes.json --provider auto
+# 4. Inspecionar/personalizar roteamento de modelos por papel e executar demanda ponta a ponta
+uv run squad models show
+uv run squad run-workflow examples/demands/CLI-26-contagem-clientes.json --provider auto --profile balanced
 
 # 5. (Opcional) Fluxo rápido quando PO e Tech Lead humanos já definiram a demanda
-uv run squad run-workflow PROJ-123.txt --skip-po --tech-spec notas-techlead.md
+uv run squad run-workflow PROJ-123.txt --skip-po --tech-spec notas-techlead.md --profile eco
 
-# 6. Acompanhar em outro terminal durante a execução e consultar o relatório final
+# 6. Acompanhar em outro terminal durante a execução, consultar relatório e estatísticas de cache
 uv run squad watch CLI-26
 uv run squad report CLI-26
+uv run squad cache stats
 
 # 7. (Opcional) Configurar acompanhamento e aprovação remota via Telegram
 uv run squad telegram chat-id --token <SEU_BOT_TOKEN> --save
 uv run squad run-workflow examples/demands/CLI-26-contagem-clientes.json --telegram --effort medium
 
-# 8. (Opcional) Executar bateria de AI Evals (pass@1, tokens, tempo e regressões)
+# 8. (Opcional) Executar bateria de AI Evals (pass@1, tokens, tempo e regressões; cache desabilitado por padrão)
 uv run squad eval list
-uv run squad eval run --repo /caminho/para/clientes-api --tag smoke --effort low
+uv run squad eval run --repo /caminho/para/clientes-api --tag smoke --profile eco
 ```

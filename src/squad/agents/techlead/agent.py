@@ -243,6 +243,9 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
         self._emit_progress(status="running", phase="Consultando RAG e grafo de impacto", percent=45)
         base_prompt = self.build_task_prompt(data, feedback)
         prompt = base_prompt
+        delta_prompt: str | None = None
+        active_session: str | None = None
+        sys_prompt = self.system_prompt(data)
         max_attempts = self.config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
             try:
@@ -253,14 +256,26 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
+                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
+                resp = self._complete(
+                    delta_prompt if use_session else prompt,
+                    system=sys_prompt,
+                    stage="execute",
+                    session_id=use_session,
+                    persist_session=(max_attempts > 1),
+                    fallback_prompt=prompt if use_session else None,
+                    bypass_cache=(attempt > 1),
+                )
+                if resp.session_id:
+                    active_session = resp.session_id
                 self._record_usage(usage, resp)
                 out = self.OutputModel.model_validate(extract_json(resp.text))
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
 
             self._emit_progress(status="running", phase="Validando desenho técnico", percent=90)
@@ -274,11 +289,12 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
                 err_msg = "; ".join(val_errors)
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = (
-                    f"{base_prompt}\n\nSeu desenho técnico falhou na validação determinística:\n- "
+                delta_prompt = (
+                    "Seu desenho técnico falhou na validação determinística:\n- "
                     + "\n- ".join(val_errors)
                     + "\nCorrija o JSON e responda apenas com o objeto válido."
                 )
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
 
             self.last_warnings = val_warnings
@@ -361,6 +377,7 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
                 extra_context=extra_context,
                 trigger_text=diff_text,
                 tracker_agent=rev_tracker_name,
+                stage="review",
             )
         except LLMError as e:
             self._emit_progress(agent_name=rev_tracker_name, status="failed", phase=str(e)[:60], percent=100)

@@ -3,6 +3,8 @@ role: Engenheiro de Software (Desenvolvedor Java 21 / Spring Boot 4)
 description: Implementa tarefas de desenvolvimento de APIs em Java 21 e Spring Boot 4 seguindo o desenho técnico do Tech Lead e as convenções do repositório.
 require_approval: false
 llm_readiness: false
+tier: balanced
+escalate_tier_on_retry: true
 max_retries: 2
 skills:
   - name: spring-boot-4-dev

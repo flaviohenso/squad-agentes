@@ -1,6 +1,7 @@
 """CLI: `squad run-agent <agente> --input demanda.json`."""
 from __future__ import annotations
 
+import inspect
 import json
 import sys
 from pathlib import Path
@@ -11,7 +12,9 @@ from squad.core.agent import Status
 from squad.core.approval import CLIApprover
 from squad.core.llm import create_llm_provider
 
+from squad.cli.cache import cache_app  # noqa: E402
 from squad.cli.evals import eval_app  # noqa: E402
+from squad.cli.models import models_app  # noqa: E402
 from squad.cli.skills import skills_app  # noqa: E402
 from squad.cli.telegram import telegram_app  # noqa: E402
 from squad.cli.workspace import workspace_app  # noqa: E402
@@ -21,12 +24,37 @@ app.add_typer(skills_app, name="skills")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(telegram_app, name="telegram")
 app.add_typer(eval_app, name="eval")
+app.add_typer(models_app, name="models")
+app.add_typer(cache_app, name="cache")
 
 
-def _make_llm(provider: str, model: str | None, effort: str | None = None):
-    if effort is not None:
-        return create_llm_provider(provider=provider, default_model=model, effort=effort)
-    return create_llm_provider(provider=provider, default_model=model)
+def _make_llm(
+    provider: str,
+    model: str | None,
+    effort: str | None = None,
+    profile: str | None = None,
+    enable_cache: bool = False,
+):
+    kwargs: dict = {"provider": provider, "default_model": model}
+    try:
+        sig = inspect.signature(create_llm_provider)
+        params = sig.parameters
+        accepts_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        accepts_var = False
+
+    if effort is not None and (accepts_var or "effort" in params):
+        kwargs["effort"] = effort
+    if profile is not None and (accepts_var or "profile" in params):
+        kwargs["profile"] = profile
+    if enable_cache and (accepts_var or "enable_cache" in params):
+        kwargs["enable_cache"] = True
+
+    try:
+        return create_llm_provider(**kwargs)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from e
 
 
 def _resolve_repos_for_demand(demand, repo: Path | None) -> list[Path]:
@@ -95,12 +123,14 @@ def run_agent(
     model: str = typer.Option(None, help="Modelo do LLM (ex.: gemini-3.8-flash-medium no agy ou sonnet/opus no claude)"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
 ) -> None:
     """Executa um agente isoladamente (readiness → aprovação → execução)."""
     reg = _registry()
     if agent not in reg:
         raise typer.BadParameter(f"Agente desconhecido: {agent}. Disponíveis: {', '.join(reg)}")
-    llm = _make_llm(provider, model, effort)
+    llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
     instance = reg[agent](llm, CLIApprover())
     if model:
         instance.config.model = model
@@ -294,6 +324,8 @@ def run_demand(
     model: str = typer.Option(None, help="Modelo do LLM para os agentes"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes de ir ao Tech Lead"),
     skip_po: bool = typer.Option(False, "--skip-po", help="Pular o agente PO e converter critérios humanos diretamente em história (0 tokens)"),
     parse_text: bool = typer.Option(False, "--parse-text", help="Normalizar arquivo .txt/.md livre via LLM caso falte estrutura explícita"),
@@ -308,7 +340,7 @@ def run_demand(
     from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
     from squad.workflow.refinement import run_refinement
 
-    llm = _make_llm(provider, model, effort)
+    llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
     demand = _load_demand_with_warnings(demand_file, llm=llm, parse_text=parse_text)
     demand, tl_mode, tl_override = _prepare_human_inputs(demand, tech_spec, tech_lead_mode, tech_design)
     repos = _resolve_repos_for_demand(demand, repo)
@@ -356,6 +388,8 @@ def run_dev(
     model: str = typer.Option(None, help="Modelo do LLM para os agentes Dev"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` após cada tarefa"),
     targeted_tests: bool = typer.Option(True, "--targeted-tests/--full-tests", help="Executar testes Maven direcionados (-Dtest=...) por tarefa e suíte completa ao final"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
@@ -371,7 +405,7 @@ def run_dev(
     base = target_repo / ".squad" / "demands" / demand_key
     story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
     design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
-    llm = _make_llm(provider, model, effort)
+    llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
     tracker = ProgressTracker(
         demand_key=demand_key,
         demand_title=story.summary,
@@ -507,6 +541,8 @@ def run_qa(
     model: str = typer.Option(None, help="Modelo do LLM para os agentes QA e PO Acceptor"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` no QA Tester"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
     telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
@@ -521,7 +557,7 @@ def run_qa(
     base = target_repo / ".squad" / "demands" / demand_key
     story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
     design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
-    llm = _make_llm(provider, model, effort)
+    llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
     if explore_only:
         res = run_qa_exploration(story, design, target_repo, llm, CLIApprover())
         typer.echo(res.model_dump_json(indent=2))
@@ -562,6 +598,8 @@ def run_tech_review_cmd(
     model: str = typer.Option(None, help="Modelo do LLM para o Tech Lead"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
 ) -> None:
     """Executa o Code Review arquitetural do Tech Lead sobre as alterações entregues pelos Devs."""
     from squad.agents.techlead.agent import TechLeadAgent
@@ -577,7 +615,7 @@ def run_tech_review_cmd(
         for p in sorted(base.glob("03_dev-*.json"))
         if not any(p.name.endswith(s) for s in ("_failed.json", "_blocked.json", "_rejected.json", "_impeded.json", "summary.json"))
     ]
-    llm = _make_llm(provider, model, effort)
+    llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
     res = TechLeadAgent(llm, CLIApprover(), repo=target_repo).review_code(
         TechReviewInput(demand_key=demand_key, story=story, design=design, dev_outputs=dev_outputs)
     )
@@ -599,6 +637,8 @@ def run_workflow_cmd(
     model: str = typer.Option(None, help="Modelo do LLM (ex.: gemini-3.8-flash-medium no agy ou sonnet/opus no claude)"),
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
+    profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
+    cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
     no_resume: bool = typer.Option(False, "--no-resume", help="Reexecutar desde o zero mesmo se houver checkpoint"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
     targeted_tests: bool = typer.Option(True, "--targeted-tests/--full-tests", help="Executar testes Maven direcionados (-Dtest=...) por tarefa Dev e suíte completa no fim das ondas"),
@@ -619,7 +659,7 @@ def run_workflow_cmd(
     from squad.workflow.orchestrator import run_squad_workflow
     from squad.workflow.report import format_terminal_summary
 
-    llm = _make_llm(provider, model, effort)
+    llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
     demand = _load_demand_with_warnings(demand_file, llm=llm, parse_text=parse_text, quiet_warnings=json_output)
     demand, tl_mode, tl_override = _prepare_human_inputs(demand, tech_spec, tech_lead_mode, tech_design)
     repos = _resolve_repos_for_demand(demand, repo)

@@ -59,6 +59,8 @@ class EvalCaseResult(BaseModel):
     output_tokens: int = 0
     thinking_tokens: int = 0
     cache_read_tokens: int = 0
+    local_cache_hits: int = 0
+    models_used: list[str] = Field(default_factory=list)
     total_tokens: int = 0
     cost_usd: float = 0.0
     qa_dev_cycles: int = 0
@@ -75,12 +77,14 @@ class EvalRunReport(BaseModel):
     provider: str = "auto"
     model: str = ""
     effort: str = ""
+    profile: str = ""
     passed_count: int = 0
     total_count: int = 0
     pass_rate: float = 0.0
     total_tokens: int = 0
     total_thinking_tokens: int = 0
     total_cache_read_tokens: int = 0
+    total_local_cache_hits: int = 0
     avg_tokens_per_case: float = 0.0
     total_duration_seconds: float = 0.0
     avg_duration_seconds: float = 0.0
@@ -226,6 +230,8 @@ def evaluate_workflow_result(
         output_tokens=wf.usage.output_tokens,
         thinking_tokens=wf.usage.thinking_tokens,
         cache_read_tokens=wf.usage.cache_read_tokens,
+        local_cache_hits=wf.usage.local_cache_hits,
+        models_used=list(wf.usage.models_used),
         total_tokens=total_tokens,
         cost_usd=wf.usage.cost_usd,
         qa_dev_cycles=wf.qa_dev_cycles,
@@ -249,6 +255,7 @@ def run_eval_suite(
     provider_label: str = "auto",
     model_label: str = "",
     effort_label: str = "",
+    profile_label: str = "",
     out_dir: Path | None = None,
 ) -> tuple[EvalRunReport, Path | None]:
     """Executa casos selecionados da suíte em cópias isoladas e persiste relatório JSON + Markdown."""
@@ -289,6 +296,7 @@ def run_eval_suite(
     tot_tok = sum(r.total_tokens for r in results)
     tot_think = sum(r.thinking_tokens for r in results)
     tot_cache = sum(r.cache_read_tokens for r in results)
+    tot_local_hits = sum(r.local_cache_hits for r in results)
     tot_dur = round(sum(r.duration_seconds for r in results), 2)
 
     report = EvalRunReport(
@@ -298,12 +306,14 @@ def run_eval_suite(
         provider=provider_label,
         model=model_label,
         effort=effort_label,
+        profile=profile_label,
         passed_count=passed,
         total_count=total,
         pass_rate=round((passed / total) * 100.0, 1) if total else 0.0,
         total_tokens=tot_tok,
         total_thinking_tokens=tot_think,
         total_cache_read_tokens=tot_cache,
+        total_local_cache_hits=tot_local_hits,
         avg_tokens_per_case=round(tot_tok / total, 1) if total else 0.0,
         total_duration_seconds=tot_dur,
         avg_duration_seconds=round(tot_dur / total, 2) if total else 0.0,
@@ -370,12 +380,14 @@ def compare_eval_reports(baseline: EvalRunReport, current: EvalRunReport) -> Eva
 
 
 def format_eval_markdown(report: EvalRunReport, comparison: EvalComparison | None = None) -> str:
+    profile_part = f" | **Profile:** `{report.profile}`" if report.profile else ""
+    local_cache_part = f" | Local Cache Hits: `{report.total_local_cache_hits}`" if report.total_local_cache_hits else ""
     lines = [
         f"# Relatório AI Evals — `{report.suite_name}` (`{report.run_id}`)",
         "",
-        f"- **Data:** `{report.timestamp}` | **Provider:** `{report.provider}` | **Model:** `{report.model or 'default'}` | **Effort:** `{report.effort or 'default'}`",
+        f"- **Data:** `{report.timestamp}` | **Provider:** `{report.provider}` | **Model:** `{report.model or 'default'}` | **Effort:** `{report.effort or 'default'}`{profile_part}",
         f"- **Pass Rate:** **{report.passed_count}/{report.total_count} ({report.pass_rate:.1f}%)**",
-        f"- **Tokens Totais:** `{report.total_tokens:,}` (Thinking: `{report.total_thinking_tokens:,}` | Cache: `{report.total_cache_read_tokens:,}` | Média/caso: `{report.avg_tokens_per_case:,.1f}`)",
+        f"- **Tokens Totais:** `{report.total_tokens:,}` (Thinking: `{report.total_thinking_tokens:,}` | Cache: `{report.total_cache_read_tokens:,}`{local_cache_part} | Média/caso: `{report.avg_tokens_per_case:,.1f}`)",
         f"- **Tempo Total:** `{report.total_duration_seconds:.1f}s` (Média/caso: `{report.avg_duration_seconds:.1f}s`)",
         "",
         "| Caso | Status | Workflow | Tokens | Thinking | Ondas | QA Loops | Tempo | Notas |",

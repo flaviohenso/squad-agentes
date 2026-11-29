@@ -17,4 +17,6 @@ target/
 **/.squad/index.db
 **/.squad/index.db-shm
 **/.squad/index.db-wal
+**/.squad/llm_cache.db*
+.squad/llm_cache.db*
 **/.squad/demands/*/before/

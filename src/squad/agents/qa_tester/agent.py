@@ -88,6 +88,9 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
         self._emit_progress(status="running", phase="Coletando código-fonte e suíte Maven", percent=45)
         base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
         prompt = base_prompt
+        delta_prompt: str | None = None
+        active_session: str | None = None
+        sys_prompt = self.system_prompt(data)
         max_attempts = self.config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
             try:
@@ -98,14 +101,26 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
-                resp = self.llm.complete(prompt, system=self.system_prompt(data), model=self.config.model)
+                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
+                resp = self._complete(
+                    delta_prompt if use_session else prompt,
+                    system=sys_prompt,
+                    stage="execute",
+                    session_id=use_session,
+                    persist_session=(max_attempts > 1),
+                    fallback_prompt=prompt if use_session else None,
+                    bypass_cache=(attempt > 1),
+                )
+                if resp.session_id:
+                    active_session = resp.session_id
                 self._record_usage(usage, resp)
                 out = self.OutputModel.model_validate(extract_json(resp.text))
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
                     errors.append(err_msg)
-                prompt = f"{base_prompt}\n\nSua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
 
             if not out.additional_test_changes or not self.run_build:
@@ -115,7 +130,8 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
             if bad_paths:
                 err_msg = f"QA só pode criar/alterar arquivos em src/test/: {bad_paths}"
                 errors = [err_msg]
-                prompt = f"{base_prompt}\n\n{err_msg}. Remova alterações fora de src/test/ e responda apenas JSON válido."
+                delta_prompt = f"{err_msg}. Remova alterações fora de src/test/ e responda apenas JSON válido."
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
 
             self._emit_progress(status="running", phase="Executando testes adicionais do QA (mvn test)", percent=85)
@@ -127,10 +143,11 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
             except ValueError as e:
                 err_msg = str(e)
                 errors = [err_msg]
-                prompt = (
-                    f"{base_prompt}\n\nFalha ao aplicar `additional_test_changes`: {err_msg}\n"
+                delta_prompt = (
+                    f"Falha ao aplicar `additional_test_changes`: {err_msg}\n"
                     "Corrija `path` ou `edits`/`content` e responda apenas JSON válido."
                 )
+                prompt = f"{base_prompt}\n\n{delta_prompt}"
                 continue
             build = self.builder.run(self.repo)
             if build.ok:
@@ -151,9 +168,10 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
 
             restore_snapshot(self.repo, snap)
             errors = [f"Testes adicionais de QA falharam ao compilar/rodar:\n{build.output}"]
-            prompt = (
-                f"{base_prompt}\n\nSeus `additional_test_changes` causaram falha no Maven:\n{build.output}\n"
+            delta_prompt = (
+                f"Seus `additional_test_changes` causaram falha no Maven:\n{build.output}\n"
                 "Corrija os testes ou deixe `additional_test_changes: []` se for um bug do código de produção "
                 "(nesse caso, reporte o bug em `bugs` e marque `verdict: \"rejected\"`). Responda apenas JSON."
             )
+            prompt = f"{base_prompt}\n\n{delta_prompt}"
         return None, errors

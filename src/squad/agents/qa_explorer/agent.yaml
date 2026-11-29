@@ -3,6 +3,7 @@ role: QA Engineer (Exploração e Cenários de Teste)
 description: Atua em paralelo ao desenvolvimento analisando a história refinada, o contrato da API e o handoff do Tech Lead para elaborar cenários de teste funcionais, negativos, de borda e de contrato.
 require_approval: false
 llm_readiness: false
+tier: fast
 skills:
   - name: api-test-design
     mode: always

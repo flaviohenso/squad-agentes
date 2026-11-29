@@ -2,6 +2,8 @@ name: po-refiner
 role: Product Owner (refinamento)
 description: Refina demandas de negócio em histórias de usuário com critérios de aceite testáveis para APIs.
 require_approval: true
+tier: balanced
+readiness_tier: fast
 skills:
   - name: user-story-writing
     mode: always
