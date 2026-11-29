@@ -40,8 +40,22 @@ class BuildRunner:
                     return [str(w_path.resolve()), *self.cmd[1:]]
         return list(self.cmd)
 
-    def run(self, repo: Path) -> BuildResult:
+    def build_command(self, repo: Path, *, test_classes: list[str] | None = None) -> list[str]:
         cmd = self._resolve_cmd(repo)
+        if test_classes:
+            exe_name = Path(cmd[0]).name.lower()
+            if exe_name.startswith("mvn"):
+                unique = sorted({c.strip() for c in test_classes if c and c.strip()})
+                if unique:
+                    cmd = [
+                        *cmd,
+                        f"-Dtest={','.join(unique)}",
+                        "-Dsurefire.failIfNoSpecifiedTests=false",
+                    ]
+        return cmd
+
+    def run(self, repo: Path, *, test_classes: list[str] | None = None) -> BuildResult:
+        cmd = self.build_command(repo, test_classes=test_classes)
         try:
             proc = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=self.timeout)
         except subprocess.TimeoutExpired:

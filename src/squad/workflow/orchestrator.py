@@ -214,6 +214,7 @@ def run_squad_workflow(
     skip_po: bool = False,
     tech_lead_mode: Literal["design", "align", "skip"] = "design",
     tech_design_override: TechDesign | None = None,
+    targeted_tests: bool = False,
 ) -> SquadWorkflowResult:
     """Executa o grafo completo da Squad com paralelismo em worktrees, escalonamento de impedimentos e loop QA↔Dev."""
     repo = Path(repo).resolve()
@@ -606,6 +607,7 @@ def run_squad_workflow(
                     out_dir=out,
                     builder=builder,
                     run_build=run_build,
+                    targeted_tests=targeted_tests,
                     resume=inner_resume,
                     tracker=active_tracker,
                 )

@@ -11,6 +11,7 @@ from squad.core.agent import Status
 from squad.core.approval import CLIApprover
 from squad.core.llm import create_llm_provider
 
+from squad.cli.evals import eval_app  # noqa: E402
 from squad.cli.skills import skills_app  # noqa: E402
 from squad.cli.telegram import telegram_app  # noqa: E402
 from squad.cli.workspace import workspace_app  # noqa: E402
@@ -19,6 +20,7 @@ app = typer.Typer(help="Squad multi-agente")
 app.add_typer(skills_app, name="skills")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(telegram_app, name="telegram")
+app.add_typer(eval_app, name="eval")
 
 
 def _make_llm(provider: str, model: str | None, effort: str | None = None):
@@ -355,6 +357,7 @@ def run_dev(
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` após cada tarefa"),
+    targeted_tests: bool = typer.Option(True, "--targeted-tests/--full-tests", help="Executar testes Maven direcionados (-Dtest=...) por tarefa e suíte completa ao final"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
     telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
     remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
@@ -391,6 +394,7 @@ def run_dev(
             llm,
             approver,
             run_build=not no_build,
+            targeted_tests=targeted_tests,
             task_id=task_id,
             tracker=tracker,
         ),
@@ -597,6 +601,7 @@ def run_workflow_cmd(
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
     no_resume: bool = typer.Option(False, "--no-resume", help="Reexecutar desde o zero mesmo se houver checkpoint"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
+    targeted_tests: bool = typer.Option(True, "--targeted-tests/--full-tests", help="Executar testes Maven direcionados (-Dtest=...) por tarefa Dev e suíte completa no fim das ondas"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes do Tech Lead"),
     skip_po: bool = typer.Option(False, "--skip-po", help="Pular o agente PO e converter critérios humanos diretamente em história (0 tokens)"),
     parse_text: bool = typer.Option(False, "--parse-text", help="Normalizar arquivo .txt/.md livre via LLM caso falte estrutura explícita"),
@@ -649,6 +654,7 @@ def run_workflow_cmd(
                 skip_po=skip_po,
                 tech_lead_mode=tl_mode,  # type: ignore[arg-type]
                 tech_design_override=tl_override,
+                targeted_tests=targeted_tests,
             ),
         )
         if json_output:

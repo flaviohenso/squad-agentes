@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import difflib
+import inspect
 import threading
 
 from pydantic import BaseModel, ValidationError
@@ -12,11 +13,82 @@ from squad.core.approval import Approver
 from squad.core.gitflow import GitFlowManager, format_conventional_commit
 from squad.core.llm import LLMError, LLMProvider, extract_json
 from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
-from squad.models import DevInput, DevOutput
+from squad.models import DevInput, DevOutput, DevTask, FileChange
 from squad.rag.indexer import db_path_for, index_repo
 from squad.rag.java_parser import parse_java
 from squad.rag.repomap import build_profile, build_repo_map
 from squad.rag.store import Store, split_terms
+
+
+_TEST_SUFFIXES = ("Test", "Tests", "IT", "Spec")
+
+
+def _is_test_class_name(stem: str) -> bool:
+    return any(stem.endswith(suf) for suf in _TEST_SUFFIXES)
+
+
+def select_targeted_tests(
+    repo: Path,
+    meta_repo: Path,
+    task: DevTask,
+    changes: list[FileChange],
+) -> list[str]:
+    """Seleciona deterministicamente classes de teste impactadas para execução rápida `-Dtest=...`."""
+    selected: set[str] = set()
+    prod_stems: set[str] = set()
+
+    for ch in changes:
+        norm = ch.path.lstrip("./")
+        if not norm.endswith(".java"):
+            continue
+        stem = Path(norm).stem
+        if norm.startswith("src/test/") and ch.action != "delete" and _is_test_class_name(stem):
+            selected.add(stem)
+        elif norm.startswith("src/main/"):
+            prod_stems.add(stem)
+
+    for hint in task.files_hint:
+        norm = hint.lstrip("./")
+        if norm.startswith("src/test/") and norm.endswith(".java") and (repo / norm).is_file():
+            stem = Path(norm).stem
+            if _is_test_class_name(stem):
+                selected.add(stem)
+
+    db_file = db_path_for(meta_repo)
+    if prod_stems and db_file.exists():
+        store = Store(db_file)
+        try:
+            all_syms = store.symbols(include_tests=True)
+            test_syms = [s for s in all_syms if s["is_test"] and (repo / s["path"]).is_file()]
+            test_fqns = {s["fqn"]: s["name"] for s in test_syms}
+            for stem in prod_stems:
+                for _, fqn, _ in store.impact(stem, max_depth=2, include_tests=True):
+                    if fqn in test_fqns and _is_test_class_name(test_fqns[fqn]):
+                        selected.add(test_fqns[fqn])
+                for s in test_syms:
+                    if s["name"].startswith(stem) and _is_test_class_name(s["name"]):
+                        selected.add(s["name"])
+        finally:
+            store.close()
+
+    test_root = repo / "src" / "test"
+    if prod_stems and test_root.is_dir():
+        for p in test_root.rglob("*.java"):
+            stem = p.stem
+            if _is_test_class_name(stem) and any(stem.startswith(ps) for ps in prod_stems):
+                selected.add(stem)
+
+    return sorted(selected)
+
+
+def _supports_test_classes_kw(builder: BuildRunner) -> bool:
+    try:
+        sig = inspect.signature(builder.run)
+        return "test_classes" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        return False
 
 
 class DevAgent(BaseAgent[DevInput, DevOutput]):
@@ -31,6 +103,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         repo: str | Path,
         builder: BuildRunner | None = None,
         run_build: bool = True,
+        targeted_tests: bool = False,
         context_chars: int = 40000,
         gitflow: GitFlowManager | None = None,
         workdir: str | Path | None = None,
@@ -43,6 +116,8 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         self.repo = Path(workdir).resolve() if workdir is not None else self.meta_repo
         self.builder = builder or BuildRunner()
         self.run_build = run_build
+        self.targeted_tests = targeted_tests
+        self.last_build_targeted = False
         self.context_chars = context_chars
         self.reindex_on_success = reindex_on_success
         self.before_lock = before_lock
@@ -190,12 +265,27 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 )
                 continue
 
+            target_tests = (
+                select_targeted_tests(self.repo, self.meta_repo, inp_model.task, out.changes)
+                if self.targeted_tests and _supports_test_classes_kw(self.builder)
+                else []
+            )
+            self.last_build_targeted = bool(target_tests)
+            build_label = (
+                f"mvn -B test -Dtest={','.join(target_tests[:3])}{'...' if len(target_tests) > 3 else ''}"
+                if target_tests
+                else "mvn -B test"
+            )
             self._emit_progress(
                 status="running",
-                phase=f"Executando mvn -B test ({attempt}/{max_attempts})",
+                phase=f"Executando {build_label} ({attempt}/{max_attempts})",
                 percent=75,
             )
-            build = self.builder.run(self.repo)
+            build = (
+                self.builder.run(self.repo, test_classes=target_tests)
+                if target_tests
+                else self.builder.run(self.repo)
+            )
             if build.ok:
                 self._emit_progress(status="running", phase="Build verde; criando commit atômico", percent=90)
                 self._save_before_snapshot(inp_model.demand_key, snap)

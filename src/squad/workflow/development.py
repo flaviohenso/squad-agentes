@@ -103,6 +103,7 @@ def execute_dev_waves(
     tasks: list[DevTask] | None = None,
     builder: BuildRunner | None = None,
     run_build: bool = True,
+    targeted_tests: bool = False,
     resume: bool = False,
     extra_feedback_by_task: dict[str, str] | None = None,
     tracker: ProgressTracker | None = None,
@@ -120,10 +121,13 @@ def execute_dev_waves(
     use_worktrees = gitflow.is_git_repo() and bool(branch_info.branch_name)
     waves = topological_waves(target_tasks)
     total_waves = len(waves)
+    used_targeted_any = False
+    ran_full_regression = False
     if tracker is not None and target_tasks:
         tracker.register_dev_plan(target_tasks, waves)
 
     def _run_one(task: DevTask, conflict_feedback: str = "", wave_num: int = 1) -> tuple[DevTask, str, AgentResult, float, str]:
+        nonlocal used_targeted_any
         agent_name = f"dev-{task.id.lower()}"
         t0 = time.perf_counter()
         if tracker is not None:
@@ -159,6 +163,7 @@ def execute_dev_waves(
             workdir=wt_path,
             builder=builder,
             run_build=run_build,
+            targeted_tests=targeted_tests,
             reindex_on_success=False,
             before_lock=before_lock,
             tracker=tracker,
@@ -176,6 +181,8 @@ def execute_dev_waves(
                 branch_name=branch_info.branch_name,
             )
         )
+        if dev.last_build_targeted:
+            used_targeted_any = True
         return task, agent_name, r, time.perf_counter() - t0, task_branch
 
     def _account(r: AgentResult) -> None:
@@ -423,6 +430,7 @@ def execute_dev_waves(
 
         if run_build and merged_in_wave > 1:
             int_build = (builder or BuildRunner()).run(repo)
+            ran_full_regression = True
             if not int_build.ok:
                 imp = ImpedimentReport(
                     origin_agent="wave-integration",
@@ -443,6 +451,30 @@ def execute_dev_waves(
                 )
                 return exec_res
 
+    if run_build and targeted_tests and used_targeted_any and not ran_full_regression and exec_res.outputs:
+        if tracker is not None:
+            tracker.add_event("dev", "Executando regressão integral (mvn -B test) pós-ondas.", level="info")
+        full_build = (builder or BuildRunner()).run(repo)
+        if not full_build.ok:
+            imp = ImpedimentReport(
+                origin_agent="wave-regression",
+                task_id="",
+                category="technical",
+                summary="Falha na regressão integral (`mvn -B test`) após testes direcionados por tarefa",
+                details=full_build.output,
+                blocking_questions=["Qual teste de regressão quebrou fora do escopo direcionado das tarefas?"],
+            )
+            exec_res.impediments.append(imp)
+            exec_res.impeded_results.append(
+                AgentResult(
+                    agent="wave-regression",
+                    status=Status.IMPEDED,
+                    impediment=imp,
+                    gaps=[imp.summary],
+                )
+            )
+            return exec_res
+
     return exec_res
 
 
@@ -454,6 +486,7 @@ def run_development(
     approver: Approver,
     builder: BuildRunner | None = None,
     run_build: bool = True,
+    targeted_tests: bool = False,
     task_id: str | None = None,
     out_dir: Path | None = None,
     demand: Demand | None = None,
@@ -513,6 +546,7 @@ def run_development(
         tasks=tasks,
         builder=builder,
         run_build=run_build,
+        targeted_tests=targeted_tests,
         resume=False,
         tracker=active_tracker,
     )

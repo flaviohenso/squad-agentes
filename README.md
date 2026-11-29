@@ -38,7 +38,7 @@ Sistema multi-agente de engenharia de software em Python (`>= 3.11`) que simula 
 # 1. Sincronizar ambiente Python via uv
 uv sync
 
-# 2. Rodar a suíte de testes automatizados (112 testes)
+# 2. Rodar a suíte de testes automatizados (128 testes)
 uv run pytest -q
 
 # 3. Registrar ou escanear seus repositórios de APIs Java (fora da pasta Agentes)
@@ -56,5 +56,9 @@ uv run squad report CLI-26
 
 # 7. (Opcional) Configurar acompanhamento e aprovação remota via Telegram
 uv run squad telegram chat-id --token <SEU_BOT_TOKEN> --save
-uv run squad run-workflow examples/demands/CLI-26-contagem-clientes.json --telegram
+uv run squad run-workflow examples/demands/CLI-26-contagem-clientes.json --telegram --effort medium
+
+# 8. (Opcional) Executar bateria de AI Evals (pass@1, tokens, tempo e regressões)
+uv run squad eval list
+uv run squad eval run --repo /caminho/para/clientes-api --tag smoke --effort low
 ```

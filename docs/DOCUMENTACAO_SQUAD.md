@@ -107,7 +107,9 @@ Agentes/
 │   ├── DOCUMENTACAO_SQUAD.md               # Esta documentação técnica completa
 │   └── GUIA_EXECUCAO_WINDOWS.md            # Guia zero-admin para Windows 10/11 + Claude Code
 ├── examples/
-│   └── demands/                            # Demandas JSON de referência (CLI-25 .. CLI-30)
+│   └── demands/                            # Demandas JSON de referência (CLI-25 .. CLI-31)
+├── evals/
+│   └── suite.yaml                          # Suíte de AI Evals (golden demands, budgets e checkpoints de regressão)
 ├── skills/                                 # Biblioteca compartilhada de 16 skills (SKILL.md)
 ├── src/squad/
 │   ├── models.py                           # Contratos Pydantic (Demand, HumanTechSpec, TextEdit, etc.)
@@ -143,13 +145,16 @@ Agentes/
 │   │   ├── qa_flow.py                      # Orquestrador QA Explorer -> QA Tester -> PO Acceptor
 │   │   ├── orchestrator.py                 # Grafo completo ponta a ponta c/ loops, review e checkpoints
 │   │   └── report.py                       # Relatórios individuais Markdown, RELATORIO_ENTREGA.md e resumo CLI
+│   ├── evals/
+│   │   └── runner.py                       # Motor de AI Evals em cópia isolada + comparativo de regressões
 │   └── cli/
 │       ├── main.py                         # Comandos principais `squad ...`
 │       ├── dashboard.py                    # TerminalDashboard (rich.Live), PlainProgressReporter e `watch`
+│       ├── evals.py                        # Subcomandos `squad eval ...`
 │       ├── skills.py                       # Subcomandos `squad skills ...`
 │       ├── telegram.py                     # Subcomandos `squad telegram ...`
 │       └── workspace.py                    # Subcomandos `squad workspace ...`
-└── tests/                                  # 18 arquivos com 112 testes automatizados (pytest)
+└── tests/                                  # 21 arquivos com 128 testes automatizados (pytest)
 ```
 
 ---
@@ -417,8 +422,10 @@ Executa o ciclo completo da Squad: `PO → Tech Lead → [Devs ‖ QA Explorer] 
   - `--repo <dir>`: repositório Java alvo (se omitido, descobre automaticamente via `squad workspace`).
   - `--model <str>`: modelo LLM (ex.: `gemini-3.8-flash-medium` no `agy`, `sonnet` ou `opus` no `claude`).
   - `--provider <auto|agy|claude>`: provedor CLI (padrão `auto`).
+  - `--effort <low|medium|high>`: nível de raciocínio/esforço do LLM (sobrescreve `SQUAD_EFFORT`).
   - `--no-resume`: ignora checkpoints salvos e executa do zero.
   - `--no-build`: desabilita execução do `mvn -B test` nos agentes Dev e QA Tester.
+  - `--targeted-tests / --full-tests`: executa testes Maven direcionados (`-Dtest=<classes impactadas>`) por tarefa Dev e suíte integral no fechamento das ondas (padrão `--targeted-tests`).
   - `--review-po / --no-review-po`: exige aprovação humana explícita de `01_PO_REFINEMENT_REPORT.md` antes de seguir para o Tech Lead (padrão `--no-review-po`).
   - `--skip-po`: pula o agente PO e converte os critérios humanos diretamente para `RefinedStory` com `0` tokens.
   - `--parse-text`: ativa normalização leve via LLM caso o `.txt`/`.md` seja um copia-e-cola desestruturado do Jira.
@@ -539,6 +546,18 @@ Comandos disponíveis no chat durante uma execução ativa: `/status`, `/tasks`,
 
 ---
 
+### 11.8 Bateria de AI Evals e Detecção de Regressões (`squad eval ...`)
+
+Permite rodar demandas *golden* definidas em [`evals/suite.yaml`](../evals/suite.yaml) sobre uma **cópia isolada temporária** do repositório Java de referência (sem sujar o repositório real), medindo `pass@1`, tokens totais/thinking/cache, tempo, ondas Dev, ciclos QA e presença de endpoints esperados:
+
+| Subcomando | Para que serve | Exemplo |
+| :--- | :--- | :--- |
+| **`eval list`** | Lista os casos da suíte YAML com tags, budgets de tokens e limites de ondas/tempo. | `uv run squad eval list` |
+| **`eval run`** | Executa os casos (filtráveis por `--case` ou `--tag`) em cópia isolada, gera `.json`/`.md` em `.squad/evals/` e compara com `--baseline` se informado. | `uv run squad eval run --repo ~/clientes-api --tag smoke --effort low` |
+| **`eval compare <base.json> <cur.json>`** | Compara dois runs salvos (`0` tokens), destacando deltas e falhando (exit `1`) se houver regressão (`PASS -> FAIL` ou alta > 20% em tokens). | `uv run squad eval compare .squad/evals/base.json .squad/evals/cur.json` |
+
+---
+
 ## 12. Biblioteca de Skills (`skills/`), Regras e Extensibilidade
 
 ### 12.1 Skills Incluídas na Biblioteca (16 Skills)
@@ -595,7 +614,8 @@ Dentro do repositório alvo da API:
 
 | Variável | Onde é lida | Finalidade |
 | :--- | :--- | :--- |
-| **`SQUAD_PROVIDER`** | [`llm.py`](../src/squad/core/llm.py#L287) | Define provedor padrão (`agy` ou `claude`) quando `--provider` está em `auto`. |
+| **`SQUAD_PROVIDER`** | [`llm.py`](../src/squad/core/llm.py#L301) | Define provedor padrão (`agy` ou `claude`) quando `--provider` está em `auto`. |
+| **`SQUAD_EFFORT`** | [`llm.py`](../src/squad/core/llm.py#L302) | Define o nível padrão de esforço/raciocínio (`low`, `medium` ou `high`) quando `--effort` não é informado na CLI. |
 | **`SQUAD_WORKSPACE_FILE`** | [`workspace.py`](../src/squad/rag/workspace.py#L42) | Sobrescreve o caminho de `.squad/workspace.json` (útil para isolar catálogos por cliente/time ou em testes). |
 | **`SQUAD_SKILLS_DIR`** | [`config.py`](../src/squad/core/config.py#L25) | Sobrescreve o diretório padrão da biblioteca `skills/`. |
 | **`SQUAD_TELEGRAM_BOT_TOKEN`** | [`remote.py`](../src/squad/core/remote.py#L58) | Token do bot gerado no `@BotFather` (tem precedência sobre `~/.squad/telegram.yaml`). |
@@ -606,7 +626,7 @@ Dentro do repositório alvo da API:
 
 ### 13.3 Suíte de Testes Automatizados
 
-O projeto conta com **18 arquivos de teste (`112` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`) e canal remoto Telegram fail-safe:
+O projeto conta com **21 arquivos de teste (`128` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados e framework de AI Evals:
 
 ```bash
 # Linux / macOS

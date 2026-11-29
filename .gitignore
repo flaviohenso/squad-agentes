@@ -11,8 +11,9 @@ target/
 *.jar
 *.war
 
-# Índices locais SQLite e catálogo local da máquina
+# Índices locais SQLite, evals locais e catálogo local da máquina
 .squad/workspace.json
+.squad/evals/
 **/.squad/index.db
 **/.squad/index.db-shm
 **/.squad/index.db-wal

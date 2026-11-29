@@ -158,6 +158,13 @@ def validate_tech_design(
             "Há suposições em `story.assumptions` sem confirmação/ajuste explícito em `assumptions_resolution`."
         )
 
+    # 6. Aviso de granularidade excessivamente sequencial (micro-ondas aumentam tokens/tempo)
+    if len(design.tasks) >= 4 and len(waves) == len(design.tasks):
+        warnings.append(
+            f"Plano possui {len(design.tasks)} tarefas 100% sequenciais ({len(waves)} ondas). "
+            "Avalie consolidar micro-tarefas coesas (ex.: DTO+Service, Controller+Testes) para reduzir tokens e tempo de build."
+        )
+
     return errors, warnings
 
 

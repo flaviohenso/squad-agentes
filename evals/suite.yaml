@@ -1,0 +1,47 @@
+name: squad-java-golden-evals
+description: Bateria de avaliação comportamental (AI Evals) para medir pass@1, tokens, latência, ciclos QA e granularidade de ondas.
+cases:
+  - id: eval-01-contagem-fast-track
+    name: Contagem de clientes com filtro ativo (--skip-po, sem review)
+    demand_file: examples/demands/CLI-26-contagem-clientes.json
+    skip_po: true
+    tech_lead_mode: design
+    enable_tech_review: false
+    targeted_tests: true
+    max_tokens_budget: 350000
+    max_duration_seconds: 600
+    max_qa_loops: 1
+    max_dev_waves: 2
+    expected_endpoints:
+      - "GET /api/v1/clientes/contagem"
+    tags: [smoke, crud, fast-track]
+
+  - id: eval-02-atualizar-nome
+    name: PATCH parcial de nome do cliente com Tech Lead Review
+    demand_file: examples/demands/CLI-31-atualizar-nome-cliente.json
+    skip_po: true
+    tech_lead_mode: design
+    enable_tech_review: true
+    targeted_tests: true
+    max_tokens_budget: 500000
+    max_duration_seconds: 900
+    max_qa_loops: 1
+    max_dev_waves: 3
+    expected_endpoints:
+      - "PATCH /api/v1/clientes/{id}/nome"
+    tags: [crud, mutation, review]
+
+  - id: eval-03-reativar-lote-full
+    name: Reativação em lote atômica (pipeline completo PO -> Aceite)
+    demand_file: examples/demands/CLI-30-reativacao-em-lote-clientes.json
+    skip_po: false
+    tech_lead_mode: design
+    enable_tech_review: true
+    targeted_tests: true
+    max_tokens_budget: 750000
+    max_duration_seconds: 1200
+    max_qa_loops: 2
+    max_dev_waves: 3
+    expected_endpoints:
+      - "PATCH /api/v1/clientes/reativar-lote"
+    tags: [full, batch, transactional]

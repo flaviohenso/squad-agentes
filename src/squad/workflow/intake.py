@@ -129,18 +129,18 @@ _AC_SECTION_HDR = re.compile(
     re.IGNORECASE,
 )
 _RULE_SECTION_HDR = re.compile(
-    r"^\s*(?:#+\s*)?(?:regras\s+de\s+neg[oó]cio|business\s+rules?)\s*[:\-]?\s*$",
+    r"^\s*(?:#+\s*)?(?:regras\s+de\s+neg[oó]cio(?:\s+e\s+escopo)?|business\s+rules?)\s*[:\-]?\s*$",
     re.IGNORECASE,
 )
 _OUT_SECTION_HDR = re.compile(
-    r"^\s*(?:#+\s*)?(?:fora\s+de\s+escopo|out\s+of\s+scope)\s*[:\-]?\s*$",
+    r"^\s*(?:#+\s*)?(?:fora\s+de\s+escopo(?:\s+e\s+requisitos\s+n[ãa]o\s+funcionais)?|out\s+of\s+scope)\s*[:\-]?\s*$",
     re.IGNORECASE,
 )
 _NFR_SECTION_HDR = re.compile(
-    r"^\s*(?:#+\s*)?(?:requisitos\s+n[ãa]o\s+funcionais|non[- ]functional)\s*[:\-]?\s*$",
+    r"^\s*(?:#+\s*)?(?:(?:fora\s+de\s+escopo\s+e\s+)?requisitos\s+n[ãa]o\s+funcionais|non[- ]functional)\s*[:\-]?\s*$",
     re.IGNORECASE,
 )
-_ANY_SECTION_HDR = re.compile(r"^\s*(?:#+\s*|[A-ZÁÉÍÓÚÂÊÔÃÕ][^:]{2,50}:\s*$)")
+_ANY_SECTION_HDR = re.compile(r"^\s*(?:#+\s*|[A-ZÁÉÍÓÚÂÊÔÃÕ][^:]{2,65}:\s*$)")
 
 
 def _extract_section_bullets(description: str, header_re: re.Pattern[str]) -> list[str]:
@@ -224,9 +224,17 @@ def build_story_from_demand(demand: Demand) -> tuple[RefinedStory | None, list[s
     out_scope = [o.strip() for o in demand.out_of_scope if o and o.strip()] or _extract_section_bullets(
         demand.description, _OUT_SECTION_HDR
     )
+    if not out_scope:
+        out_scope = [
+            "Fora de escopo: alterações não solicitadas nesta demanda (ex.: mudanças de schema/autenticação ou contratos existentes não citados)."
+        ]
     nfr = [n.strip() for n in demand.non_functional if n and n.strip()] or _extract_section_bullets(
         demand.description, _NFR_SECTION_HDR
     )
+    if not nfr:
+        nfr = [
+            "Requisitos não funcionais dispensados de alterações extras: manter os padrões atuais de segurança, validação e desempenho do repositório."
+        ]
 
     story = RefinedStory(
         demand_key=demand.key,
