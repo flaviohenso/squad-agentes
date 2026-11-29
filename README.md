@@ -27,6 +27,7 @@ Sistema multi-agente de engenharia de software em Python (`>= 3.11`) que simula 
 ## Documentação Completa
 
 - 📘 **[Documentação Técnica, Arquitetura e Referência Completa da CLI (`docs/DOCUMENTACAO_SQUAD.md`)](docs/DOCUMENTACAO_SQUAD.md)**
+- 📊 **[Apresentação Técnica para Devs e Tech Leads (`docs/APRESENTACAO_SQUAD.md`)](docs/APRESENTACAO_SQUAD.md)** · ([versão interativa offline `.html`](docs/apresentacao-squad.html))
 - 🪟 **[Guia de Implantação e Execução no Windows Sem Admin (`docs/GUIA_EXECUCAO_WINDOWS.md`)](docs/GUIA_EXECUCAO_WINDOWS.md)**
 
 ---

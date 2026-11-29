@@ -1,0 +1,1307 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>squad — Engenharia Multi-Agente para APIs Java 21 + Spring Boot 4</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-elev: #111830;
+      --card: #151e38;
+      --card-2: #1a2544;
+      --border: #28365e;
+      --text: #e8eefc;
+      --muted: #98a9cc;
+      --accent: #4f8cff;
+      --accent-2: #22d3ee;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+      --code-bg: #080c18;
+      --mono: "JetBrains Mono", "Fira Code", "Cascadia Mono", Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 18% 12%, #182348 0%, var(--bg) 52%, #070a14 100%);
+      color: var(--text);
+      font-family: var(--sans);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .deck {
+      width: 100%;
+      height: calc(100vh - 54px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 28px 12px;
+      position: relative;
+    }
+
+    .slide {
+      display: none;
+      width: 100%;
+      max-width: 1240px;
+      height: 100%;
+      max-height: 720px;
+      background: linear-gradient(160deg, rgba(21, 30, 56, 0.92) 0%, rgba(12, 18, 36, 0.96) 100%);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      padding: 34px 42px 26px;
+      overflow-y: auto;
+      flex-direction: column;
+      justify-content: space-between;
+      animation: fadeSlide 0.2s ease-out;
+    }
+
+    .slide.active { display: flex; }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .slide-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid rgba(40, 54, 94, 0.75);
+      padding-bottom: 12px;
+      margin-bottom: 18px;
+      gap: 16px;
+    }
+
+    .slide-kicker {
+      font-family: var(--mono);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent-2);
+      font-weight: 600;
+    }
+
+    .slide-num {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(79, 140, 255, 0.12);
+      border: 1px solid rgba(79, 140, 255, 0.25);
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .slide-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 16px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(28px, 3.6vw, 44px);
+      line-height: 1.14;
+      letter-spacing: -0.02em;
+    }
+
+    h2 {
+      margin: 0 0 6px;
+      font-size: clamp(22px, 2.5vw, 31px);
+      line-height: 1.2;
+      letter-spacing: -0.015em;
+    }
+
+    h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      color: var(--accent-2);
+    }
+
+    p { margin: 0; line-height: 1.5; color: var(--text); }
+    .muted { color: var(--muted); }
+    .lead { font-size: clamp(16px, 1.55vw, 20px); color: #cdd9f5; line-height: 1.48; }
+
+    .grad-text {
+      background: linear-gradient(90deg, #60a5fa 0%, #22d3ee 55%, #34d399 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .pill-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      background: rgba(79, 140, 255, 0.14);
+      border: 1px solid rgba(79, 140, 255, 0.3);
+      color: #dbeafe;
+    }
+    .pill.green { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.35); color: #a7f3d0; }
+    .pill.cyan { background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.35); color: #a5f3fc; }
+    .pill.amber { background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.35); color: #fde68a; }
+    .pill.purple { background: rgba(167, 139, 250, 0.14); border-color: rgba(167, 139, 250, 0.35); color: #ddd6fe; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 17px;
+    }
+    .card.alt { background: var(--card-2); }
+    .card.good { border-color: rgba(52, 211, 153, 0.4); background: linear-gradient(180deg, rgba(52, 211, 153, 0.08), var(--card)); }
+    .card.warn { border-color: rgba(251, 191, 36, 0.4); background: linear-gradient(180deg, rgba(251, 191, 36, 0.07), var(--card)); }
+    .card.bad { border-color: rgba(248, 113, 113, 0.4); background: linear-gradient(180deg, rgba(248, 113, 113, 0.08), var(--card)); }
+
+    ul { margin: 6px 0 0; padding-left: 18px; }
+    li { margin-bottom: 6px; line-height: 1.44; font-size: 14.5px; color: #dce5fa; }
+    li:last-child { margin-bottom: 0; }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.88em;
+      background: rgba(8, 12, 24, 0.85);
+      border: 1px solid rgba(40, 54, 94, 0.8);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: #93c5fd;
+    }
+
+    pre {
+      margin: 0;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 15px;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.48;
+      color: #dbeafe;
+      overflow-x: auto;
+    }
+
+    .cmd-comment { color: #64748b; }
+    .cmd-str { color: #34d399; }
+    .cmd-flag { color: #22d3ee; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      background: rgba(11, 16, 32, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 9px 12px;
+      text-align: left;
+      border-bottom: 1px solid rgba(40, 54, 94, 0.7);
+      vertical-align: top;
+      line-height: 1.38;
+    }
+    th {
+      background: rgba(79, 140, 255, 0.14);
+      color: #bfdbfe;
+      font-weight: 700;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    .svg-wrap {
+      background: #090e1c;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    .svg-wrap svg { width: 100%; height: auto; max-height: 485px; display: block; }
+
+    .callout {
+      border-left: 4px solid var(--accent-2);
+      background: rgba(34, 211, 238, 0.08);
+      padding: 10px 14px;
+      border-radius: 0 10px 10px 0;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .notes-panel {
+      display: none;
+      margin-top: 10px;
+      background: rgba(8, 12, 24, 0.92);
+      border: 1px dashed rgba(34, 211, 238, 0.5);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.42;
+    }
+    body.show-notes .notes-panel { display: block; }
+
+    .toolbar {
+      height: 54px;
+      background: rgba(9, 13, 25, 0.95);
+      border-top: 1px solid var(--border);
+      padding: 0 22px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .progress-track {
+      flex: 1;
+      max-width: 340px;
+      height: 6px;
+      background: #1a2442;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 6.6%;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.2s ease;
+    }
+
+    .btn-group { display: flex; align-items: center; gap: 8px; }
+    button {
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    button:hover { background: var(--card-2); border-color: var(--accent); }
+    button.active { background: rgba(79, 140, 255, 0.24); border-color: var(--accent); color: #fff; }
+    .counter { font-family: var(--mono); font-size: 13px; color: var(--muted); min-width: 66px; text-align: center; }
+
+    /* Modal Grid de Slides */
+    .grid-overlay {
+      display: none;
+      position: fixed;
+      inset: 0 0 54px 0;
+      background: rgba(7, 10, 20, 0.94);
+      z-index: 50;
+      padding: 26px;
+      overflow-y: auto;
+    }
+    .grid-overlay.open { display: block; }
+    .thumb-grid {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+      gap: 14px;
+    }
+    .thumb {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      cursor: pointer;
+      transition: transform 0.12s, border-color 0.15s;
+    }
+    .thumb:hover { transform: translateY(-2px); border-color: var(--accent-2); }
+    .thumb.current { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.35); }
+    .thumb-num { font-family: var(--mono); font-size: 11px; color: var(--accent-2); margin-bottom: 6px; }
+    .thumb-title { font-size: 14px; font-weight: 700; line-height: 1.3; }
+
+    /* Impressão / Exportação PDF pelo navegador (Ctrl+P) */
+    @page { size: landscape; margin: 10mm; }
+    @media print {
+      html, body { height: auto; overflow: visible; background: #0b1020; }
+      .toolbar, .grid-overlay { display: none !important; }
+      .deck { display: block; height: auto; padding: 0; }
+      .slide {
+        display: flex !important;
+        max-width: none;
+        height: 185mm;
+        max-height: none;
+        page-break-after: always;
+        break-after: page;
+        box-shadow: none;
+        margin-bottom: 8mm;
+      }
+    }
+
+    @media (max-width: 900px) {
+      .deck { padding: 10px; }
+      .slide { padding: 18px 18px; }
+      .grid-2, .grid-3, .grid-5 { grid-template-columns: 1fr; }
+      .progress-track { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="deck" id="deck">
+
+    <!-- SLIDE 1: CAPA -->
+    <section class="slide active" data-title="Capa: squad Multi-Agente">
+      <div class="slide-header">
+        <span class="slide-kicker">Engenharia de Software Multi-Agente</span>
+        <span class="slide-num">01 / 15</span>
+      </div>
+      <div class="slide-body" style="justify-content:center; gap:22px;">
+        <div class="pill-row">
+          <span class="pill cyan">Java 21 + Spring Boot 4</span>
+          <span class="pill">Python CLI (&gt;= 3.11)</span>
+          <span class="pill green">Maven / Gradle + Git Flow</span>
+          <span class="pill purple">agy &amp; claude CLI</span>
+        </div>
+        <h1><span class="grad-text">squad</span>: Orquestrador Multi-Agente para APIs Corporativas</h1>
+        <p class="lead">
+          Arquitetura, recursos internos, ganhos reais para o time de desenvolvimento e guia prático de uso — com análise estática local (<code>0</code> tokens), sandbox Maven obrigatório e governança humana até o Pull Request.
+        </p>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Público-Alvo</h3>
+            <p class="muted">Desenvolvedores Java/Spring e Tech Leads que querem velocidade sem perder controle arquitetural.</p>
+          </div>
+          <div class="card">
+            <h3>Foco Operacional</h3>
+            <p class="muted">Demandas incrementais (endpoints, regras, validações, bugfixes e testes) integradas ao fluxo Jira/Git.</p>
+          </div>
+          <div class="card">
+            <h3>Segurança</h3>
+            <p class="muted">Commits só passam com <code>mvn -B test</code> verde, <code>worktrees</code> isoladas e <strong>zero merge automático</strong>.</p>
+          </div>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Este deck mostra o <code>squad</code> sem "mágica": como ele divide responsabilidades entre papéis ágeis, por que ele monta contexto estaticamente via AST antes de chamar o LLM, e como Devs e Tech Leads mantêm governança total do código entregue.
+      </div>
+    </section>
+
+    <!-- SLIDE 2: PROBLEMA REAL -->
+    <section class="slide" data-title="O Problema Real vs. squad">
+      <div class="slide-header">
+        <span class="slide-kicker">Motivação</span>
+        <span class="slide-num">02 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Por que "um prompt gigante num chat" não escala em APIs corporativas?</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Dor com LLM Avulso no Dia a Dia</th>
+              <th>Impacto no Time (Dev / Tech Lead)</th>
+              <th>Como o <code>squad</code> Resolve por Arquitetura</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Prompt único sem contrato</strong></td>
+              <td>Mistura negócio com infra, alucina nomes de classes e pula validações</td>
+              <td>Papéis separados (<code>PO</code>, <code>Tech Lead</code>, <code>Dev</code>, <code>QA</code>) ligados por schemas estritos Pydantic v2</td>
+            </tr>
+            <tr>
+              <td><strong>Loop caro de tool-calling</strong></td>
+              <td>Agente lê dezenas de arquivos à toa e estoura tokens/tempo</td>
+              <td>Contexto montado antes em Python (RAG AST + FTS5); LLMs rodam <strong>sem tools</strong> em runtime</td>
+            </tr>
+            <tr>
+              <td><strong>Reescrita total de arquivos grandes</strong></td>
+              <td>Diffs ilegíveis no PR, remoção acidental de métodos ou CRLF quebrado</td>
+              <td>Motor cirúrgico de <code>TextEdit</code> (search/replace único) e diff unificado tolerante em memória</td>
+            </tr>
+            <tr>
+              <td><strong>Código que não compila</strong></td>
+              <td>Dev perde tempo consertando sintaxe, imports e testes quebrados</td>
+              <td>Sandbox obrigatório com <code>mvn -B test</code> + <code>snapshot</code> + rollback antes do próximo retry</td>
+            </tr>
+            <tr>
+              <td><strong>PR sem rastreabilidade</strong></td>
+              <td>Code Review pesado sem critério de aceite ou evidência</td>
+              <td>Relatórios por fase, diff <em>Antes vs. Depois</em>, auditoria de <code>AC-1..N</code> e PR sem merge automático</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> A diferença fundamental está em tirar a inteligência de "como navegar no repo" e "como testar" de dentro de loops caros do LLM e trazê-la para código Python determinístico.
+      </div>
+    </section>
+
+    <!-- SLIDE 3: FINALIDADE E LIMITES -->
+    <section class="slide" data-title="Finalidade e Limites">
+      <div class="slide-header">
+        <span class="slide-kicker">Escopo &amp; Alinhamento de Expectativas</span>
+        <span class="slide-num">03 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>O que o <code>squad</code> entrega — e o que ele NÃO faz</h2>
+        <div class="grid-2">
+          <div class="card good">
+            <h3 style="color:var(--green)">✔ Para que serve (Onde brilha)</h3>
+            <ul>
+              <li>Acelerar entregas incrementais bem delimitadas: novos endpoints REST, DTOs, validações Bean Validation, regras no Service, consultas Repository e cobertura JUnit/MockMvc.</li>
+              <li>Padronizar entregas antes do PR humano com checagem OWASP, JPA/N+1, Java 21 e Spring Boot 4.</li>
+              <li>Executar tarefas independentes em paralelo com <code>git worktree</code> sem conflito local.</li>
+              <li>Consolidar memória viva da arquitetura em <code>.squad/KNOWLEDGE_BASE.md</code> e <code>PROJECT_PROFILE.md</code>.</li>
+            </ul>
+          </div>
+          <div class="card bad">
+            <h3 style="color:var(--red)">✖ O que ele NÃO faz (Guardrails)</h3>
+            <ul>
+              <li><strong>Não substitui o Tech Lead:</strong> o modo <code>--skip-po --tech-spec</code> existe justamente para obedecer às decisões humanas já definidas.</li>
+              <li><strong>Não "chuta" regra de negócio:</strong> se houver ambiguidade crítica no DoR, bloqueia e aguarda <code>squad answer</code> / <code>squad resolve</code>.</li>
+              <li><strong>Não faz merge automático:</strong> só cria commits na branch da demanda e prepara o PR (sem tocar direto em <code>develop</code> ou <code>main</code>).</li>
+              <li><strong>Não vaza código-fonte no canal remoto:</strong> alertas opcionais no Telegram levam apenas progresso, IDs e link do PR.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="callout">
+          <strong>Visão realista:</strong> Trate o <code>squad</code> como uma equipe júnior/plena disciplinada que compila, testa e documenta antes de abrir o PR para sua revisão final.
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Deixar claro o que NÃO faz gera confiança imediata em Tech Leads sêniors: sem merge automático, sem envio de código para webhooks de terceiros e com obediência explícita a especificações técnicas humanas.
+      </div>
+    </section>
+
+    <!-- SLIDE 4: 5 PRINCIPIOS -->
+    <section class="slide" data-title="Princípios Arquiteturais">
+      <div class="slide-header">
+        <span class="slide-kicker">Fundação Técnica</span>
+        <span class="slide-num">04 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Os 5 Pilares Arquiteturais do <code>squad</code></h2>
+        <div class="grid-5">
+          <div class="card alt">
+            <h3>1. Contratos Pydantic</h3>
+            <p class="muted" style="font-size:13.5px">Entradas e saídas tipadas em <code>src/squad/models.py</code>. Se o JSON vier fora do contrato, valida e corrige no retry.</p>
+          </div>
+          <div class="card alt">
+            <h3>2. Single-Turn LLM</h3>
+            <p class="muted" style="font-size:13.5px"><code>agy --mode plan</code> e <code>claude --tools ""</code> sem ferramentas externas. Menos tokens e execução previsível.</p>
+          </div>
+          <div class="card alt">
+            <h3>3. RAG AST 0-Tokens</h3>
+            <p class="muted" style="font-size:13.5px"><code>tree-sitter-java</code> + SQLite FTS5 BM25 + grafo reverso de impacto calculados 100% localmente.</p>
+          </div>
+          <div class="card alt">
+            <h3>4. Sandbox Atômico</h3>
+            <p class="muted" style="font-size:13.5px">Validação de patch em memória, preservação CRLF/LF, <code>mvn -B test</code> e <code>restore_snapshot</code> em falha.</p>
+          </div>
+          <div class="card alt">
+            <h3>5. Governança &amp; Live</h3>
+            <p class="muted" style="font-size:13.5px">Gates humanos (Terminal + Telegram <em>fail-safe</em>), checkpoints retomáveis e <code>TerminalDashboard</code> em tempo real.</p>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Stack Leve em Python (<code>pyproject.toml</code>)</h3>
+            <p class="muted" style="font-size:14px"><code>pydantic&gt;=2.7</code>, <code>typer&gt;=0.12</code>, <code>rich&gt;=13.0</code>, <code>pyyaml&gt;=6.0</code>, <code>tree-sitter&gt;=0.26</code> + <code>tree-sitter-java</code>, e stdlib (<code>sqlite3</code>, <code>urllib</code>, <code>xml.etree</code>, <code>difflib</code>). Zero serviços externos pesados.</p>
+          </div>
+          <div class="card">
+            <h3>Multi-Provedor e Windows Zero-Admin</h3>
+            <p class="muted" style="font-size:14px"><code>ClaudeCodeProvider</code> envia o prompt completo via <code>stdin</code> (eliminando o limite de 32 KB do <code>CreateProcessW</code> no Windows) sem precisar de permissão de Administrador.</p>
+          </div>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Destaque o pilar 2 e o pilar 3: rodar o LLM sem tool-calling em runtime evita que ele entre em loops explorando pastas; o Python entrega o mapa exato de arquivos e impacto calculado por AST.
+      </div>
+    </section>
+
+    <!-- SLIDE 5: ARQUITETURA MACRO SVG -->
+    <section class="slide" data-title="Arquitetura Macro">
+      <div class="slide-header">
+        <span class="slide-kicker">Arquitetura de Módulos (src/squad/)</span>
+        <span class="slide-num">05 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Visão Macro: Desacoplamento em 4 Camadas</h2>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1100 440" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+              </marker>
+              <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+              </marker>
+            </defs>
+
+            <!-- Entrada & Humano -->
+            <rect x="20" y="18" width="1060" height="86" rx="12" fill="#111b36" stroke="#2d4276"/>
+            <text x="36" y="40" fill="#22d3ee" font-size="12" font-weight="700">ENTRADA &amp; GOVERNANÇA HUMANA (cli/ &amp; workflow/intake.py)</text>
+            <rect x="38" y="50" width="230" height="40" rx="8" fill="#172447" stroke="#3b5998"/>
+            <text x="153" y="74" fill="#e8eefc" font-size="13" font-weight="600" text-anchor="middle">Demanda (.json .xml .txt .md)</text>
+            <rect x="292" y="50" width="250" height="40" rx="8" fill="#172447" stroke="#3b5998"/>
+            <text x="417" y="74" fill="#e8eefc" font-size="13" font-weight="600" text-anchor="middle">Intake (--skip-po | --tech-spec)</text>
+            <rect x="566" y="50" width="240" height="40" rx="8" fill="#172447" stroke="#34d399"/>
+            <text x="686" y="74" fill="#a7f3d0" font-size="13" font-weight="600" text-anchor="middle">Gates: CLI &amp; TelegramBridge</text>
+            <rect x="830" y="50" width="232" height="40" rx="8" fill="#172447" stroke="#22d3ee"/>
+            <text x="946" y="74" fill="#a5f3fc" font-size="13" font-weight="600" text-anchor="middle">Live UI (rich) &amp; squad watch</text>
+
+            <!-- Nucleo & Agentes -->
+            <rect x="20" y="128" width="670" height="170" rx="12" fill="#131c36" stroke="#3b5998"/>
+            <text x="36" y="150" fill="#60a5fa" font-size="12" font-weight="700">ORQUESTRAÇÃO &amp; CORE (squad.workflow · squad.core · squad.agents)</text>
+            <rect x="38" y="164" width="305" height="52" rx="8" fill="#1c2a52" stroke="#4f8cff"/>
+            <text x="190" y="186" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">Orquestrador (orchestrator.py)</text>
+            <text x="190" y="204" fill="#98a9cc" font-size="11.5" text-anchor="middle">Checkpoints · Ondas Topológicas · Review · Bugfix</text>
+            <rect x="362" y="164" width="310" height="52" rx="8" fill="#1c2a52" stroke="#4f8cff"/>
+            <text x="517" y="186" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">BaseAgent + Config/Skills + ProgressTracker</text>
+            <text x="517" y="204" fill="#98a9cc" font-size="11.5" text-anchor="middle">always | trigger | index · JSON Schema · Retries</text>
+
+            <rect x="38" y="232" width="198" height="50" rx="8" fill="#192344" stroke="#a78bfa"/>
+            <text x="137" y="253" fill="#ddd6fe" font-size="12.5" font-weight="700" text-anchor="middle">PO · Tech Lead · PO Aceite</text>
+            <text x="137" y="270" fill="#98a9cc" font-size="11" text-anchor="middle">Gherkin · ADR · Code Review</text>
+            <rect x="254" y="232" width="202" height="50" rx="8" fill="#192344" stroke="#a78bfa"/>
+            <text x="355" y="253" fill="#ddd6fe" font-size="12.5" font-weight="700" text-anchor="middle">Devs · QA Explorer/Tester</text>
+            <text x="355" y="270" fill="#98a9cc" font-size="11" text-anchor="middle">Paralelismo · Cenários · Audit</text>
+            <rect x="474" y="232" width="198" height="50" rx="8" fill="#162a3a" stroke="#22d3ee"/>
+            <text x="573" y="253" fill="#a5f3fc" font-size="12.5" font-weight="700" text-anchor="middle">LLMProvider (Single-Turn)</text>
+            <text x="573" y="270" fill="#98a9cc" font-size="11" text-anchor="middle">agy CLI | claude CLI (stdin)</text>
+
+            <!-- RAG -->
+            <rect x="710" y="128" width="370" height="170" rx="12" fill="#122132" stroke="#22d3ee"/>
+            <text x="726" y="150" fill="#22d3ee" font-size="12" font-weight="700">MOTOR RAG ESTÁTICO 0-TOKENS (squad.rag)</text>
+            <rect x="726" y="164" width="160" height="52" rx="8" fill="#172c44" stroke="#2b6cb0"/>
+            <text x="806" y="186" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">tree-sitter-java AST</text>
+            <text x="806" y="204" fill="#98a9cc" font-size="11" text-anchor="middle">SHA-1 Incremental Thread-Safe</text>
+            <rect x="902" y="164" width="160" height="52" rx="8" fill="#172c44" stroke="#2b6cb0"/>
+            <text x="982" y="186" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">SQLite FTS5 + Grafo</text>
+            <text x="982" y="204" fill="#98a9cc" font-size="11" text-anchor="middle">BM25 · store.impact() reverso</text>
+            <rect x="726" y="232" width="160" height="50" rx="8" fill="#172c44" stroke="#2b6cb0"/>
+            <text x="806" y="253" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">RepoMap &amp; Profile</text>
+            <text x="806" y="270" fill="#98a9cc" font-size="11" text-anchor="middle">L0/L2 sem código fantasma</text>
+            <rect x="902" y="232" width="160" height="50" rx="8" fill="#172c44" stroke="#2b6cb0"/>
+            <text x="982" y="253" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">Workspace &amp; Curator</text>
+            <text x="982" y="270" fill="#98a9cc" font-size="11" text-anchor="middle">Multi-Repo · KNOWLEDGE_BASE</text>
+
+            <!-- Infra & Target Repo -->
+            <rect x="20" y="324" width="1060" height="96" rx="12" fill="#102424" stroke="#34d399"/>
+            <text x="36" y="346" fill="#34d399" font-size="12" font-weight="700">EXECUÇÃO SEGURA &amp; REPOSITÓRIO JAVA ALVO</text>
+            <rect x="38" y="358" width="320" height="46" rx="8" fill="#153232" stroke="#34d399"/>
+            <text x="198" y="378" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">Sandbox (sandbox.py): Patch/TextEdit</text>
+            <text x="198" y="395" fill="#a7f3d0" font-size="11" text-anchor="middle">Snapshot em memória · mvn -B test · Rollback</text>
+            <rect x="382" y="358" width="325" height="46" rx="8" fill="#153232" stroke="#34d399"/>
+            <text x="544" y="378" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">GitFlowManager (gitflow.py)</text>
+            <text x="544" y="395" fill="#a7f3d0" font-size="11" text-anchor="middle">Worktrees paralelas · Commits · PR sem auto-merge</text>
+            <rect x="730" y="358" width="332" height="46" rx="8" fill="#153232" stroke="#22d3ee"/>
+            <text x="896" y="378" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">API Java 21 / Spring Boot 4 + .squad/</text>
+            <text x="896" y="395" fill="#a5f3fc" font-size="11" text-anchor="middle">index.db · demands/ · RELATORIO_ENTREGA.md</text>
+
+            <!-- Conectores -->
+            <line x1="417" y1="90" x2="417" y2="128" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr)"/>
+            <line x1="686" y1="90" x2="640" y2="128" stroke="#34d399" stroke-width="2" marker-end="url(#arrG)"/>
+            <line x1="690" y1="215" x2="726" y2="215" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr)"/>
+            <line x1="355" y1="282" x2="260" y2="324" stroke="#34d399" stroke-width="2" marker-end="url(#arrG)"/>
+            <line x1="544" y1="282" x2="544" y2="324" stroke="#34d399" stroke-width="2" marker-end="url(#arrG)"/>
+            <line x1="896" y1="324" x2="896" y2="298" stroke="#22d3ee" stroke-width="2" marker-end="url(#arr)"/>
+          </svg>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Repare na separação nítida: o RAG nunca altera código; os agentes nunca tocam no disco diretamente; quem grava e valida em disco são apenas <code>sandbox.py</code> e <code>gitflow.py</code>.
+      </div>
+    </section>
+
+    <!-- SLIDE 6: WORKFLOW 8 ESTAGIOS SVG -->
+    <section class="slide" data-title="Workflow em 8 Estágios">
+      <div class="slide-header">
+        <span class="slide-kicker">Orquestração (src/squad/workflow/orchestrator.py)</span>
+        <span class="slide-num">06 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Pipeline Ponta a Ponta com Paralelismo, Review e Loops</h2>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1120 355" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif">
+            <defs>
+              <marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+              </marker>
+              <marker id="a2y" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+              </marker>
+            </defs>
+
+            <!-- Estágios principais -->
+            <rect x="14" y="88" width="118" height="66" rx="10" fill="#172447" stroke="#4f8cff"/>
+            <text x="73" y="114" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">1. PO Refiner</text>
+            <text x="73" y="133" fill="#98a9cc" font-size="11" text-anchor="middle">ou --skip-po (0 tok)</text>
+
+            <rect x="158" y="88" width="136" height="66" rx="10" fill="#172447" stroke="#4f8cff"/>
+            <text x="226" y="112" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">2. Tech Lead</text>
+            <text x="226" y="130" fill="#98a9cc" font-size="10.5" text-anchor="middle">design | align | skip</text>
+            <text x="226" y="145" fill="#22d3ee" font-size="10.5" text-anchor="middle">+ Sync RAG / Branch</text>
+
+            <!-- Paralelo -->
+            <rect x="322" y="28" width="212" height="72" rx="10" fill="#182a45" stroke="#22d3ee"/>
+            <text x="428" y="54" fill="#a5f3fc" font-size="12.5" font-weight="700" text-anchor="middle">3a. Devs em Ondas</text>
+            <text x="428" y="72" fill="#cbd5e1" font-size="10.5" text-anchor="middle">git worktree paralela +</text>
+            <text x="428" y="87" fill="#34d399" font-size="10.5" text-anchor="middle">edits/patch + mvn test</text>
+
+            <rect x="322" y="136" width="212" height="68" rx="10" fill="#182a45" stroke="#a78bfa"/>
+            <text x="428" y="162" fill="#ddd6fe" font-size="12.5" font-weight="700" text-anchor="middle">3b. QA Explorer (‖)</text>
+            <text x="428" y="180" fill="#cbd5e1" font-size="10.5" text-anchor="middle">Cenários sem viés de código</text>
+
+            <!-- TL Review -->
+            <rect x="562" y="88" width="138" height="66" rx="10" fill="#172447" stroke="#4f8cff"/>
+            <text x="631" y="114" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">4. TL Review</text>
+            <text x="631" y="132" fill="#98a9cc" font-size="10.5" text-anchor="middle">OWASP · JPA · Loom</text>
+
+            <!-- QA Tester -->
+            <rect x="726" y="88" width="130" height="66" rx="10" fill="#172447" stroke="#a78bfa"/>
+            <text x="791" y="114" fill="#fff" font-size="12.5" font-weight="700" text-anchor="middle">5. QA Tester</text>
+            <text x="791" y="132" fill="#98a9cc" font-size="10.5" text-anchor="middle">Audit + src/test/</text>
+
+            <!-- PO Acceptor -->
+            <rect x="882" y="88" width="112" height="66" rx="10" fill="#172447" stroke="#34d399"/>
+            <text x="938" y="114" fill="#a7f3d0" font-size="12.5" font-weight="700" text-anchor="middle">6. PO Aceite</text>
+            <text x="938" y="132" fill="#98a9cc" font-size="10.5" text-anchor="middle">ACs + Release</text>
+
+            <!-- PR + RAG -->
+            <rect x="1018" y="88" width="88" height="66" rx="10" fill="#153232" stroke="#34d399"/>
+            <text x="1062" y="114" fill="#fff" font-size="12" font-weight="700" text-anchor="middle">7–8. PR</text>
+            <text x="1062" y="132" fill="#a7f3d0" font-size="10.5" text-anchor="middle">+ Curador</text>
+
+            <!-- Loops de retorno -->
+            <rect x="330" y="256" width="214" height="56" rx="9" fill="#2b2214" stroke="#fbbf24"/>
+            <text x="437" y="279" fill="#fde68a" font-size="12" font-weight="700" text-anchor="middle">Escalonamento de Impedimento</text>
+            <text x="437" y="297" fill="#fcd34d" font-size="10.5" text-anchor="middle">N1 Tech Lead → N2 PO → squad resolve</text>
+
+            <rect x="656" y="256" width="204" height="56" rx="9" fill="#281d38" stroke="#a78bfa"/>
+            <text x="758" y="279" fill="#ddd6fe" font-size="12" font-weight="700" text-anchor="middle">Ciclos de Correção Automática</text>
+            <text x="758" y="297" fill="#c4b5fd" font-size="10.5" text-anchor="middle">ARCHFIX (Review) · BUGFIX máx. 3x (QA)</text>
+
+            <!-- Setas horizontais -->
+            <line x1="132" y1="121" x2="156" y2="121" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+            <path d="M 294 121 L 310 121 L 310 64 L 320 64" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+            <path d="M 294 121 L 310 121 L 310 170 L 320 170" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+            <path d="M 534 64 L 548 64 L 548 121 L 560 121" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+            <path d="M 534 170 L 548 170 L 548 121" fill="none" stroke="#60a5fa" stroke-width="2"/>
+            <line x1="700" y1="121" x2="724" y2="121" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+            <line x1="856" y1="121" x2="880" y2="121" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+            <line x1="994" y1="121" x2="1016" y2="121" stroke="#60a5fa" stroke-width="2" marker-end="url(#a2)"/>
+
+            <!-- Setas loops -->
+            <path d="M 428 204 L 428 254" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#a2y)"/>
+            <path d="M 330 284 L 226 284 L 226 158" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#a2y)"/>
+            <path d="M 631 154 L 631 284 L 654 284" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#a2)"/>
+            <path d="M 791 154 L 791 254" fill="none" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#a2)"/>
+          </svg>
+        </div>
+        <div class="callout">
+          <strong>Checkpoints em cada estágio:</strong> se algo bloquear ou cair, reexecutar <code>squad run-workflow</code> retoma do último artefato salvo (sem gastar tokens nas etapas já concluídas).
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Destaque dois diferenciais fortes aqui: (1) QA Explorer planeja cenários em paralelo sem viés lendo o código dos Devs; (2) cada estágio grava checkpoint em <code>.squad/demands/&lt;KEY&gt;/</code> para retomada instantânea.
+      </div>
+    </section>
+
+    <!-- SLIDE 7: BASE AGENT SEQUENCE -->
+    <section class="slide" data-title="Ciclo BaseAgent">
+      <div class="slide-header">
+        <span class="slide-kicker">Contrato Único (src/squad/core/agent.py)</span>
+        <span class="slide-num">07 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Anatomia da Execução de Todo Agente (<code>BaseAgent.run</code>)</h2>
+        <div class="svg-wrap">
+          <svg viewBox="0 0 1100 350" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif">
+            <rect x="24" y="18" width="180" height="36" rx="8" fill="#172447" stroke="#4f8cff"/>
+            <text x="114" y="41" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">1. DoR Determinístico</text>
+            <text x="114" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">Validação Pydantic</text>
+            <text x="114" y="92" fill="#34d399" font-size="11.5" font-weight="700" text-anchor="middle">0 tokens se falhar</text>
+
+            <rect x="234" y="18" width="186" height="36" rx="8" fill="#172447" stroke="#4f8cff"/>
+            <text x="327" y="41" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">2. DoR Semântico</text>
+            <text x="327" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">Checklist do agente</text>
+            <text x="327" y="92" fill="#fbbf24" font-size="11.5" text-anchor="middle">Bloqueia c/ perguntas</text>
+
+            <rect x="450" y="18" width="204" height="36" rx="8" fill="#172447" stroke="#22d3ee"/>
+            <text x="552" y="41" fill="#a5f3fc" font-size="13" font-weight="700" text-anchor="middle">3. Gate Humano</text>
+            <text x="552" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">Terminal ‖ Telegram</text>
+            <text x="552" y="92" fill="#22d3ee" font-size="11.5" text-anchor="middle">[a]provar [e]ditar [r]ejeitar</text>
+
+            <rect x="684" y="18" width="184" height="36" rx="8" fill="#172447" stroke="#a78bfa"/>
+            <text x="776" y="41" fill="#ddd6fe" font-size="13" font-weight="700" text-anchor="middle">4. RAG + Skills</text>
+            <text x="776" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">gather_context()</text>
+            <text x="776" y="92" fill="#c4b5fd" font-size="11.5" text-anchor="middle">always / trigger / index</text>
+
+            <rect x="898" y="18" width="178" height="36" rx="8" fill="#153232" stroke="#34d399"/>
+            <text x="987" y="41" fill="#a7f3d0" font-size="13" font-weight="700" text-anchor="middle">5. Sandbox + Commit</text>
+            <text x="987" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">Patch + mvn -B test</text>
+            <text x="987" y="92" fill="#34d399" font-size="11.5" text-anchor="middle">Commit ou Rollback</text>
+
+            <!-- Linhas guia -->
+            <line x1="204" y1="36" x2="234" y2="36" stroke="#60a5fa" stroke-width="2"/>
+            <line x1="420" y1="36" x2="450" y2="36" stroke="#60a5fa" stroke-width="2"/>
+            <line x1="654" y1="36" x2="684" y2="36" stroke="#60a5fa" stroke-width="2"/>
+            <line x1="868" y1="36" x2="898" y2="36" stroke="#34d399" stroke-width="2"/>
+
+            <!-- Caixa de Retry Loop -->
+            <rect x="24" y="128" width="1052" height="198" rx="12" fill="#0d1428" stroke="#2d4276"/>
+            <text x="44" y="154" fill="#22d3ee" font-size="13" font-weight="700">Mecanismo de Qualidade Automática (Loop até max_retries + 1)</text>
+
+            <rect x="44" y="172" width="310" height="132" rx="10" fill="#141e3a" stroke="#3b5998"/>
+            <text x="60" y="196" fill="#fff" font-size="13" font-weight="700">1) Validação de Contrato</text>
+            <text x="60" y="218" fill="#cbd5e1" font-size="12">• Resposta JSON extraída e validada</text>
+            <text x="60" y="238" fill="#cbd5e1" font-size="12">  contra OutputModel Pydantic.</text>
+            <text x="60" y="262" fill="#cbd5e1" font-size="12">• Erros voltam automaticamente no</text>
+            <text x="60" y="282" fill="#cbd5e1" font-size="12">  prompt para autocorreção.</text>
+
+            <rect x="394" y="172" width="318" height="132" rx="10" fill="#141e3a" stroke="#22d3ee"/>
+            <text x="410" y="196" fill="#fff" font-size="13" font-weight="700">2) Validação de Patch em Memória</text>
+            <text x="410" y="218" fill="#cbd5e1" font-size="12">• edits/patch conferidos antes do disco.</text>
+            <text x="410" y="238" fill="#cbd5e1" font-size="12">• QA Tester bloqueado fora de src/test/.</text>
+            <text x="410" y="262" fill="#cbd5e1" font-size="12">• Se trecho não casa, aponta linhas</text>
+            <text x="410" y="282" fill="#cbd5e1" font-size="12">  similares (difflib) sem sujar worktree.</text>
+
+            <rect x="752" y="172" width="304" height="132" rx="10" fill="#142d2c" stroke="#34d399"/>
+            <text x="768" y="196" fill="#a7f3d0" font-size="13" font-weight="700">3) Compilação e Rollback Real</text>
+            <text x="768" y="218" fill="#cbd5e1" font-size="12">• Executa mvn -B test no repositório.</text>
+            <text x="768" y="238" fill="#cbd5e1" font-size="12">• Falhou? restore_snapshot() imediato +</text>
+            <text x="768" y="262" fill="#cbd5e1" font-size="12">  log de erro no próximo retry.</text>
+            <text x="768" y="282" fill="#34d399" font-size="12" font-weight="700">• Passou? Commit atômico + reindex.</text>
+          </svg>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Esse pipeline único no <code>BaseAgent</code> significa que qualquer agente novo herda automaticamente readiness, aprovação humana, rastreamento live, skills sob demanda e contagem de tokens/custo.
+      </div>
+    </section>
+
+    <!-- SLIDE 8: 7 PAPEIS -->
+    <section class="slide" data-title="Os 7 Papéis Especializados">
+      <div class="slide-header">
+        <span class="slide-kicker">Divisão de Responsabilidades (src/squad/agents/)</span>
+        <span class="slide-num">08 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Papéis da Squad: Cada Agente com Seu Contrato e Gate</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Agente</th>
+              <th>Gate Humano</th>
+              <th>Retries</th>
+              <th>Entrada → Artefato Gerado</th>
+              <th>Responsabilidade e Verificações Chave</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>po</code></td>
+              <td><code>true</code></td>
+              <td><code>1</code></td>
+              <td><code>Demand</code> → <code>01_refined_story.json</code></td>
+              <td>Escreve User Story + <code>AC-1..N</code> em Gherkin; separa suposições técnicas de <code>open_questions</code> bloqueantes (máx. 3).</td>
+            </tr>
+            <tr>
+              <td><code>tech-lead</code></td>
+              <td><code>true</code></td>
+              <td><code>1</code></td>
+              <td><code>TechLeadInput</code> → <code>02_tech_design.json</code> / <code>03_tech_review.json</code></td>
+              <td>Bloqueia com <code>0</code> tokens se houver <code>open_questions</code>; valida componentes no RAG, DAG acíclico e Code Review (OWASP/JPA/Loom).</td>
+            </tr>
+            <tr>
+              <td><code>dev</code></td>
+              <td><code>false</code></td>
+              <td><code>2</code></td>
+              <td><code>DevInput</code> → <code>03_dev-task-*.json</code></td>
+              <td>Implementa em <code>git worktree</code> com <code>edits</code>/<code>patch</code>, exige <code>mvn -B test</code> verde, realiza commit atômico e pode sinalizar impedimento.</td>
+            </tr>
+            <tr>
+              <td><code>qa-explorer</code></td>
+              <td><code>false</code></td>
+              <td><code>1</code></td>
+              <td><code>QAExploreInput</code> → <code>04_test_plan.json</code></td>
+              <td>Executa em paralelo aos Devs <strong>sem ver código Java de produção</strong>; cobre todos os ACs com cenários positivos, limite, contrato e segurança.</td>
+            </tr>
+            <tr>
+              <td><code>qa-tester</code></td>
+              <td><code>false</code></td>
+              <td><code>2</code></td>
+              <td><code>QATestInput</code> → <code>05_qa_report.json</code></td>
+              <td>Só inicia com build inicial verde; pode criar testes só em <code>src/test/</code>; reprova com <code>BugReport</code>s reproduzíveis se falhar.</td>
+            </tr>
+            <tr>
+              <td><code>po-acceptor</code></td>
+              <td><code>true</code></td>
+              <td><code>1</code></td>
+              <td><code>POAcceptInput</code> → <code>06_po_acceptance.json</code></td>
+              <td>Bloqueia com <code>0</code> tokens se QA não aprovou; confronta evidências com <code>AC-1..N</code> + contrato e redige Release Notes.</td>
+            </tr>
+            <tr>
+              <td><code>hello</code></td>
+              <td><code>true</code></td>
+              <td><code>1</code></td>
+              <td><code>HelloInput</code> → <code>HelloOutput</code></td>
+              <td>Agente mínimo de smoke test para validar ambiente e fluxo <code>squad run-agent</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Repare que o <code>POAgent</code> nunca vê o código Java (vê só endpoints publicados e KB), o <code>QAExplorer</code> não vê a implementação dos Devs (evita teste enviesado) e o <code>QATester</code> é proibido por código Python de alterar fora de <code>src/test/</code>.
+      </div>
+    </section>
+
+    <!-- SLIDE 9: RAG LOCAL 0 TOKENS -->
+    <section class="slide" data-title="Motor RAG Local 0-Tokens">
+      <div class="slide-header">
+        <span class="slide-kicker">Context Engineering (src/squad/rag/)</span>
+        <span class="slide-num">09 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>RAG Estático Local: Máxima Precisão sem Queimar Tokens na Busca</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>L0 &amp; L1 — AST + FTS5 BM25</h3>
+            <p class="muted" style="font-size:13.5px"><code>tree-sitter-java</code> extrai pacotes, tipos, assinaturas públicas e rotas HTTP. SQLite FTS5 indexa por hash SHA-1 incremental (sincronizado automaticamente após troca de branch).</p>
+          </div>
+          <div class="card">
+            <h3>L2 &amp; L3 — Perfil &amp; Impacto</h3>
+            <p class="muted" style="font-size:13.5px"><code>PROJECT_PROFILE.md</code> detecta Spring Boot/Java, <code>ProblemDetail</code>, <code>@Transactional</code>, Flyway e stack de testes. <code>store.impact()</code> calcula dependência reversa transitiva.</p>
+          </div>
+          <div class="card">
+            <h3>L4 &amp; L5 — Memória Evolutiva</h3>
+            <p class="muted" style="font-size:13.5px"><code>curator.py</code> registra demandas entregues em <code>KNOWLEDGE_BASE.md</code> como <em>Golden Examples</em>, reduzindo pela metade os chunks necessários em demandas futuras.</p>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card alt">
+            <h3>Orçamentos Rígidos de Contexto por Papel</h3>
+            <ul>
+              <li><strong>PO Refiner:</strong> apenas endpoints e resumo da KB (máx. <code>1.200</code> chars), zero Java.</li>
+              <li><strong>Tech Lead:</strong> <code>12.000</code> chars com <code>include_tests=True</code> (mapeia classes <code>*Test.java</code> afetadas).</li>
+              <li><strong>DevAgent:</strong> <code>40.000</code> chars (até 10 arquivos; secundários grandes usam excerto AST sem truncar blocos no meio).</li>
+              <li><strong>QATester:</strong> <code>36.000</code> chars priorizando arquivos alterados + saída do <code>mvn test</code>.</li>
+            </ul>
+          </div>
+          <div class="card alt">
+            <h3>Roteamento Multi-Repo (<code>squad workspace</code>)</h3>
+            <ul>
+              <li>Identifica automaticamente quais APIs do catálogo são afetadas com <strong>0 tokens de LLM</strong>.</li>
+              <li>Combina 5 sinais determinísticos: match de <code>labels</code>/tags (<code>+10</code>), path base de endpoint (<code>+8</code>), nome do serviço (<code>+5</code>), classes/entidades citadas (<code>+3</code>) e busca BM25 (até <code>+4</code>).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Importante frisar que o <code>index.db</code> vive 100% no disco local do desenvolvedor (dentro de <code>.squad/</code>, já ignorado pelo <code>.gitignore</code>). Não existe upload de repositório inteiro para banco vetorial externo.
+      </div>
+    </section>
+
+    <!-- SLIDE 10: SANDBOX, TEXTEDIT E GIT -->
+    <section class="slide" data-title="Edição Cirúrgica e Governança Git">
+      <div class="slide-header">
+        <span class="slide-kicker">Sandbox &amp; GitFlow (sandbox.py · gitflow.py)</span>
+        <span class="slide-num">10 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Edição Cirúrgica (<code>TextEdit</code>), Sandbox Maven e Git Worktrees</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Motor de Edição Localizada</h3>
+            <ul>
+              <li><strong>Criação (<code>create</code>):</strong> gera arquivo completo compilável.</li>
+              <li><strong>Alteração (<code>modify</code>):</strong> prioriza <code>edits</code> (<code>{search, replace}</code> com 2–3 linhas de âncora única) ou <code>patch</code> unificado tolerante, reservando <code>content</code> só para arquivos pequenos.</li>
+              <li><strong>Atomicidade em memória:</strong> valida todos os arquivos antes de tocar o disco; se falhar, dá dica via <code>difflib</code> ao próximo retry sem deixar sujeira.</li>
+              <li><strong>Preservação de EOL:</strong> respeita <code>CRLF</code> (Windows) e <code>LF</code> (Linux) originais do arquivo.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Governança Git &amp; Paralelismo</h3>
+            <ul>
+              <li><strong>Estratégia por repositório:</strong> detecta <code>develop</code> (Git Flow) ou pergunta uma vez (<code>[g]itflow</code> vs <code>[t]runk-based</code>) salvando em <code>.squad/git_strategy.json</code>.</li>
+              <li><strong>Ondas topológicas:</strong> tarefas independentes rodam em paralelo em <code>.squad/worktrees/&lt;KEY&gt;/&lt;TASK&gt;</code> com merge <code>--no-ff</code> e reconciliação de conflito 1x.</li>
+              <li><strong>Conventional Commits + Build integrado:</strong> commita só com <code>mvn -B test</code> verde e revalida o integrado após ondas paralelas.</li>
+              <li><strong>Pull Request pronto:</strong> gera <code>PULL_REQUEST.md</code>, faz push e cria/prepara PR via <code>gh</code> ou URL web — <strong>sem auto-merge</strong>.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Para arquivos grandes em produção (como um <code>ClienteService</code> de 600 linhas), a edição por <code>edits</code> corta drasticamente os tokens de saída e elimina reescritas acidentais.
+      </div>
+    </section>
+
+    <!-- SLIDE 11: SKILLS -->
+    <section class="slide" data-title="16 Skills Corporativas">
+      <div class="slide-header">
+        <span class="slide-kicker">Engenharia de Contexto Modular (skills/)</span>
+        <span class="slide-num">11 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>16 Skills Especializadas Carregadas Sob Demanda</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Modos de Carga (<code>agent.yaml</code>)</h3>
+            <ul>
+              <li><code>always</code>: injetada sempre (regras essenciais do papel).</li>
+              <li><code>trigger</code>: injetada só quando palavras-chave surgem na demanda/contexto (poupa tokens em CRUD simples).</li>
+              <li><code>index</code>: apenas título e resumo de 1 linha.</li>
+            </ul>
+          </div>
+          <div class="card" style="grid-column: span 2;">
+            <h3>Domínios Cobertos na Biblioteca Oficial</h3>
+            <div class="grid-2" style="gap:10px; margin-top:6px;">
+              <ul>
+                <li><strong>Produto &amp; Aceite:</strong> <code>user-story-writing</code>, <code>acceptance-criteria</code>, <code>api-product-discovery</code>, <code>release-notes-authoring</code></li>
+                <li><strong>Arquitetura &amp; Segurança:</strong> <code>api-design-and-code-reviewer</code>, <code>impact-analysis</code>, <code>adr-writing</code>, <code>api-security-owasp</code></li>
+              </ul>
+              <ul>
+                <li><strong>Java 21 &amp; Persistência:</strong> <code>spring-boot-4-dev</code>, <code>database-migration-and-jpa</code>, <code>java-design-patterns-reviewer</code>, <code>java-modern-concurrency</code>, <code>resilience-and-observability</code></li>
+                <li><strong>Git &amp; QA:</strong> <code>gitflow</code>, <code>api-test-design</code>, <code>bug-report</code></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <pre><span class="cmd-comment"># Criar padrão interno da empresa (ex.: autenticação JWT, envelope de erro, Flyway, logging)</span>
+uv run squad skills new padroes-empresa
+uv run squad skills list
+uv run squad skills import ~/.gemini/skills/minha-skill</pre>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Tech Leads podem empacotar os padrões da empresa (ex.: lib interna de logging, correlationId ou convenção de migrations) usando <code>squad skills new</code> e plugar com <code>mode: trigger</code> nos agentes.
+      </div>
+    </section>
+
+    <!-- SLIDE 12: INGESTÃO JIRA + FAST TRACK -->
+    <section class="slide" data-title="Ingestão Jira e Fast-Track">
+      <div class="slide-header">
+        <span class="slide-kicker">Entrada Flexível (intake.py · --skip-po · --tech-spec)</span>
+        <span class="slide-num">12 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Integração Jira Offline &amp; Fast-Track para Especificações Humanas</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Formatos Aceitos (Sem Integração Direta de API)</h3>
+            <ul>
+              <li><code>.json</code>: simplificado ou payload REST Jira v2/v3 (ADF completo com listas, blocos de código e comentários).</li>
+              <li><code>.xml</code>: exportação nativa <strong>Export → XML</strong> do Jira (protegida contra XXE/<code>DOCTYPE</code>).</li>
+              <li><code>.txt</code> / <code>.md</code>: leitura UTF-8/<code>cp1252</code> com limpeza de Jira Wiki Markup e detecção de seções com <strong>0 tokens</strong> (ou <code>--parse-text</code> em texto livre).</li>
+              <li><strong>Alertas inteligentes:</strong> detecta se o card menciona anexos, prints ou links externos (Confluence/Figma) que precisem ser trazidos.</li>
+            </ul>
+          </div>
+          <div class="card alt">
+            <h3>3 Perfis de Uso (Do Zero ao Fast-Track)</h3>
+            <table>
+              <tbody>
+                <tr>
+                  <td><strong>1. Fluxo Completo</strong><br><code>squad run-workflow card.txt</code></td>
+                  <td>PO refina → Tech Lead projeta → Devs ‖ QA Explorer → Review → QA Tester → PO Aceite → PR.</td>
+                </tr>
+                <tr>
+                  <td><strong>2. Spec do Tech Lead</strong><br><code>--skip-po --tech-spec tl.md</code></td>
+                  <td>Pula PO (<code>0</code> tokens). Tech Lead entra em <code>align</code>: valida nomes reais no RAG e quebra tarefas fiéis à spec humana.</td>
+                </tr>
+                <tr>
+                  <td><strong>3. Design JSON Pronto</strong><br><code>--skip-po --tech-design d.json</code></td>
+                  <td>Pula PO e LLM do Tech Lead (<code>skip</code>); valida determinístico no RAG e inicia Devs direto.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Este recurso nasceu para realidade corporativa: quando o Tech Lead já especificou a demanda ou quando o acesso à API do Jira é restrito, basta exportar XML/copiar o texto e usar <code>--skip-po --tech-spec</code>.
+      </div>
+    </section>
+
+    <!-- SLIDE 13: OBSERVABILIDADE E TELEGRAM -->
+    <section class="slide" data-title="Observabilidade e Telegram Fail-Safe">
+      <div class="slide-header">
+        <span class="slide-kicker">Dashboard Live, Relatórios e Controle Remoto</span>
+        <span class="slide-num">13 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Monitoramento em Tempo Real, Auditoria e Telegram <em>Fail-Safe</em></h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Terminal Live &amp; Watch</h3>
+            <ul>
+              <li><code>rich.Live</code> mostra progresso ponderado, onda atual, tarefas ativas, tokens e eventos.</li>
+              <li>Suspende e retoma sozinho nos gates humanos.</li>
+              <li><code>squad watch CLI-31</code> acompanha em outra janela via <code>live_status.json</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Telegram Remoto (Opcional)</h3>
+            <ul>
+              <li>100% gratuito via Bot API (<em>long-polling</em> HTTPS outbound; zero túnel ou porta aberta).</li>
+              <li>Comandos no celular: <code>/status</code>, <code>/tasks</code>, <code>/logs</code>, botões <code>G1..GN</code>, <code>/a</code>, <code>/e</code>, <code>/r</code>.</li>
+              <li><strong>Fail-safe:</strong> se proxy bloquear <code>api.telegram.org</code>, segue 100% normal no terminal.</li>
+              <li>Whitelist por <code>chat_id</code> e zero código-fonte enviado.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Relatório Final Completo</h3>
+            <ul>
+              <li>Markdown por fase (<code>01</code> a <code>06</code>) + <code>RELATORIO_ENTREGA.md</code>.</li>
+              <li>Inclui KPIs, Mermaid, gráfico de tokens/tempo, <strong>Antes vs. Depois</strong>, commits e URL do PR.</li>
+              <li>Diagnóstico claro de retomada quando bloqueado.</li>
+            </ul>
+          </div>
+        </div>
+        <pre><span class="cmd-comment"># Setup único do Telegram (opcional)</span>
+uv run squad telegram chat-id <span class="cmd-flag">--token</span> <span class="cmd-str">"SEU_BOT_TOKEN"</span> <span class="cmd-flag">--save</span>
+uv run squad telegram check <span class="cmd-flag">&amp;&amp;</span> uv run squad telegram test</pre>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> O engenheiro pode iniciar uma demanda no escritório e sair da mesa: se aparecer um gate de aprovação ou dúvida do PO, recebe o alerta no Telegram, aprova pelo botão e já volta com o PR pronto.
+      </div>
+    </section>
+
+    <!-- SLIDE 14: GANHOS VS BOAS PRATICAS -->
+    <section class="slide" data-title="Ganhos e Boas Práticas">
+      <div class="slide-header">
+        <span class="slide-kicker">Valor Real &amp; Trade-offs de Engenharia</span>
+        <span class="slide-num">14 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Ganhos para o Time e Cuidados no Uso em Produção</h2>
+        <div class="grid-3">
+          <div class="card good">
+            <h3 style="color:var(--green)">Ganhos para Devs</h3>
+            <ul>
+              <li>Reduz boilerplate de DTOs, validações, endpoints CRUD e testes iniciais <code>@WebMvcTest</code>/integração.</li>
+              <li>Entrega alterações localizadas já validadas no <code>mvn -B test</code>.</li>
+              <li>Análise estática <strong>0 tokens</strong> via CLI (<code>squad impact</code>, <code>squad search</code>, <code>squad map</code>) agiliza onboarding e impacto.</li>
+            </ul>
+          </div>
+          <div class="card good">
+            <h3 style="color:var(--accent-2)">Ganhos para Tech Leads</h3>
+            <ul>
+              <li>Garante respeito às convenções reais do repo e especificações técnicas (<code>--tech-spec</code>).</li>
+              <li>Pré-auditoria automatizada (OWASP, N+1, Loom, contratos HTTP) reduz pingue-pongue no Code Review humano.</li>
+              <li>Critérios de aceite auditados com evidência + <code>KNOWLEDGE_BASE.md</code> atualizada.</li>
+            </ul>
+          </div>
+          <div class="card warn">
+            <h3 style="color:var(--amber)">Cuidados (Visão Crítica)</h3>
+            <ul>
+              <li><strong>Delimite escopo:</strong> informe claramente "o que não alterar" para evitar falsos bloqueios e retries.</li>
+              <li><strong>Custo de tokens:</strong> modelos com <em>thinking</em> pesado + micro-quebra em muitas ondas aumentam tokens/tempo — use <code>--skip-po</code>, <code>--no-tech-review</code> ou modelo mais leve em CRUDs simples.</li>
+              <li><strong>Review humano final</strong> no PR é inegociável.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Falar abertamente sobre consumo de tokens e latência (ex.: evitar fatiamento excessivo ou modelos thinking desnecessários em tarefas pequenas) traz credibilidade técnica imediata na reunião com Devs e Tech Leads.
+      </div>
+    </section>
+
+    <!-- SLIDE 15: COMO USAR + DEMO -->
+    <section class="slide" data-title="Como Usar & Demo ao Vivo">
+      <div class="slide-header">
+        <span class="slide-kicker">Quickstart &amp; Roteiro de Demonstração</span>
+        <span class="slide-num">15 / 15</span>
+      </div>
+      <div class="slide-body">
+        <h2>Como Começar &amp; Roteiro Sugerido de Demo (5–10 min)</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Setup do Ambiente (1x)</h3>
+            <pre><span class="cmd-comment"># 1. Sincronizar ambiente via uv (Linux/Windows Zero-Admin)</span>
+uv sync
+
+<span class="cmd-comment"># 2. Validar suíte interna (112 testes)</span>
+uv run pytest -q
+
+<span class="cmd-comment"># 3. Cadastrar repositórios Java do time</span>
+uv run squad workspace scan ~/Projetos
+uv run squad workspace list</pre>
+          </div>
+          <div class="card">
+            <h3>Demo ao Vivo Sugerida (<code>CLI-31</code>)</h3>
+            <pre><span class="cmd-comment"># A) Roteamento + Análise de Impacto (0 tokens!)</span>
+uv run squad workspace route examples/demands/CLI-31-atualizar-nome-cliente.json
+uv run squad impact /caminho/clientes-api ClienteService
+
+<span class="cmd-comment"># B) Execução Fast-Track com Dashboard + Telegram</span>
+uv run squad run-workflow examples/demands/CLI-31-atualizar-nome-cliente.json <span class="cmd-flag">--skip-po --telegram</span>
+
+<span class="cmd-comment"># C) Relatório consolidado e link do PR</span>
+uv run squad report CLI-31</pre>
+          </div>
+        </div>
+        <div class="callout">
+          <strong>Referências no repositório:</strong>
+          <code>docs/DOCUMENTACAO_SQUAD.md</code> (arquitetura e todos os comandos) ·
+          <code>docs/GUIA_EXECUCAO_WINDOWS.md</code> (implantação sem Admin / proxy corporativo).
+        </div>
+      </div>
+      <div class="notes-panel">
+        <strong>Nota de fala:</strong> Na demo ao vivo, mostre primeiro o roteamento e o <code>squad impact</code> rodando com 0 tokens de LLM — isso imediatamente demonstra a diferença entre RAG determinístico local e agentes genéricos.
+      </div>
+    </section>
+
+  </main>
+
+  <!-- OVERLAY GRID -->
+  <div class="grid-overlay" id="gridOverlay">
+    <div class="thumb-grid" id="thumbGrid"></div>
+  </div>
+
+  <!-- TOOLBAR -->
+  <footer class="toolbar">
+    <div class="btn-group">
+      <button id="prevBtn" title="Slide anterior (←)">← Anterior</button>
+      <span class="counter" id="counter">1 / 15</span>
+      <button id="nextBtn" title="Próximo slide (→ / Espaço)">Próximo →</button>
+    </div>
+
+    <div class="progress-track" aria-hidden="true">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+
+    <div class="btn-group">
+      <button id="notesBtn" title="Alternar notas do apresentador (N)">Notas (N)</button>
+      <button id="gridBtn" title="Visão geral de slides (G)">Slides (G)</button>
+      <button id="fullBtn" title="Tela cheia (F)">Tela Cheia (F)</button>
+      <button id="printBtn" title="Imprimir / Salvar em PDF (Ctrl+P)">PDF</button>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const slides = Array.from(document.querySelectorAll(".slide"));
+      const counter = document.getElementById("counter");
+      const progressFill = document.getElementById("progressFill");
+      const prevBtn = document.getElementById("prevBtn");
+      const nextBtn = document.getElementById("nextBtn");
+      const notesBtn = document.getElementById("notesBtn");
+      const gridBtn = document.getElementById("gridBtn");
+      const fullBtn = document.getElementById("fullBtn");
+      const printBtn = document.getElementById("printBtn");
+      const gridOverlay = document.getElementById("gridOverlay");
+      const thumbGrid = document.getElementById("thumbGrid");
+
+      let idx = 0;
+
+      function parseHash() {
+        const m = location.hash.match(/^#slide-(\d+)$/);
+        if (m) {
+          const n = parseInt(m[1], 10) - 1;
+          if (n >= 0 && n < slides.length) return n;
+        }
+        return 0;
+      }
+
+      function renderGrid() {
+        thumbGrid.innerHTML = "";
+        slides.forEach((s, i) => {
+          const el = document.createElement("div");
+          el.className = "thumb" + (i === idx ? " current" : "");
+          el.innerHTML = `<div class="thumb-num">SLIDE ${String(i + 1).padStart(2, "0")}</div><div class="thumb-title">${s.dataset.title || "Slide " + (i + 1)}</div>`;
+          el.addEventListener("click", () => {
+            goTo(i);
+            toggleGrid(false);
+          });
+          thumbGrid.appendChild(el);
+        });
+      }
+
+      function goTo(newIdx) {
+        idx = Math.max(0, Math.min(slides.length - 1, newIdx));
+        slides.forEach((s, i) => s.classList.toggle("active", i === idx));
+        counter.textContent = `${idx + 1} / ${slides.length}`;
+        progressFill.style.width = `${((idx + 1) / slides.length) * 100}%`;
+        prevBtn.disabled = idx === 0;
+        nextBtn.disabled = idx === slides.length - 1;
+        if (location.hash !== `#slide-${idx + 1}`) {
+          history.replaceState(null, "", `#slide-${idx + 1}`);
+        }
+        if (gridOverlay.classList.contains("open")) renderGrid();
+      }
+
+      function toggleNotes(force) {
+        const active = typeof force === "boolean" ? force : !document.body.classList.contains("show-notes");
+        document.body.classList.toggle("show-notes", active);
+        notesBtn.classList.toggle("active", active);
+      }
+
+      function toggleGrid(force) {
+        const open = typeof force === "boolean" ? force : !gridOverlay.classList.contains("open");
+        gridOverlay.classList.toggle("open", open);
+        gridBtn.classList.toggle("active", open);
+        if (open) renderGrid();
+      }
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.();
+        } else {
+          document.exitFullscreen?.();
+        }
+      }
+
+      prevBtn.addEventListener("click", () => goTo(idx - 1));
+      nextBtn.addEventListener("click", () => goTo(idx + 1));
+      notesBtn.addEventListener("click", () => toggleNotes());
+      gridBtn.addEventListener("click", () => toggleGrid());
+      fullBtn.addEventListener("click", toggleFullscreen);
+      printBtn.addEventListener("click", () => window.print());
+
+      document.addEventListener("keydown", (e) => {
+        if (e.target && ["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
+        if (e.key === "ArrowRight" || e.key === "PageDown" || (e.key === " " && !gridOverlay.classList.contains("open"))) {
+          e.preventDefault();
+          goTo(idx + 1);
+        } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+          e.preventDefault();
+          goTo(idx - 1);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          goTo(0);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          goTo(slides.length - 1);
+        } else if (e.key.toLowerCase() === "n") {
+          toggleNotes();
+        } else if (e.key.toLowerCase() === "g" || e.key.toLowerCase() === "o") {
+          toggleGrid();
+        } else if (e.key.toLowerCase() === "f") {
+          toggleFullscreen();
+        } else if (e.key === "Escape") {
+          toggleGrid(false);
+        }
+      });
+
+      window.addEventListener("hashchange", () => goTo(parseHash()));
+      goTo(parseHash());
+    })();
+  </script>
+</body>
+</html>
