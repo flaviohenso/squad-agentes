@@ -105,7 +105,7 @@ def test_dev_agent_retries_when_build_fails_and_rolls_back_on_final_failure(repo
     original = (repo / rel).read_text()
     bad_out = json.dumps({"task_id": "TASK-1", "summary": "bad", "changes": [{"path": rel, "action": "modify", "content": "bad"}]})
     good_out = json.dumps({"task_id": "TASK-1", "summary": "ok", "changes": [{"path": rel, "action": "modify", "content": original + "\n// ok\n"}]})
-    llm = FakeLLM(READY, bad_out, good_out)
+    llm = FakeLLM(bad_out, good_out)
     builder = FakeBuilder(BuildResult(False, 1, "[ERROR] compilation error"), BuildResult(True, 0, "BUILD SUCCESS"))
     res = DevAgent(llm, AutoApprover(), repo=repo, builder=builder).run(_sample_dev_input())
     assert res.status == Status.DONE and builder.runs == 2
@@ -117,7 +117,7 @@ def test_dev_agent_restores_repo_when_all_retries_fail(repo):
     rel = "src/main/java/com/example/clientes/repository/ClienteRepository.java"
     original = (repo / rel).read_text()
     bad_out = json.dumps({"task_id": "TASK-1", "summary": "bad", "changes": [{"path": rel, "action": "modify", "content": "quebrado"}]})
-    llm = FakeLLM(READY, bad_out, bad_out, bad_out)
+    llm = FakeLLM(bad_out, bad_out, bad_out)
     builder = FakeBuilder(BuildResult(False, 1, "[ERROR] 1"), BuildResult(False, 1, "[ERROR] 2"), BuildResult(False, 1, "[ERROR] 3"))
     res = DevAgent(llm, AutoApprover(), repo=repo, builder=builder).run(_sample_dev_input())
     assert res.status == Status.FAILED and (repo / rel).read_text() == original
@@ -128,7 +128,7 @@ def test_run_development_pipeline_executes_tasks_in_order(repo):
     original = (repo / rel).read_text()
     out1 = json.dumps({"task_id": "T1", "summary": "s1", "changes": [{"path": rel, "action": "modify", "content": original + "\n// t1\n"}]})
     out2 = json.dumps({"task_id": "T2", "summary": "s2", "changes": [{"path": rel, "action": "modify", "content": original + "\n// t1\n// t2\n"}]})
-    llm = FakeLLM(READY, out1, READY, out2)
+    llm = FakeLLM(out1, out2)
     builder = FakeBuilder(BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"))
     story = RefinedStory(
         demand_key="CLI-10",

@@ -11,6 +11,7 @@ Modos de carga (controlam o custo de tokens):
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import yaml
@@ -42,7 +43,13 @@ class Skill(BaseModel):
             return True
         if self.mode == "trigger":
             low = text.lower()
-            return any(t.lower() in low for t in self.triggers)
+            for t in self.triggers:
+                tok = t.strip().lower()
+                if not tok:
+                    continue
+                if re.search(rf"(?<!\w){re.escape(tok)}", low):
+                    return True
+            return False
         return False
 
 
@@ -52,6 +59,7 @@ class AgentConfig(BaseModel):
     description: str = ""
     model: str | None = None  # modelo da execução principal
     readiness_model: str | None = None  # modelo barato para o readiness check
+    llm_readiness: bool = True  # se False, pula chamada LLM de DoR (mantém validação Pydantic)
     require_approval: bool = True
     max_retries: int = 1  # retentativas de validação de saída
     readiness_checklist: list[str] = Field(default_factory=list)  # Definition of Ready

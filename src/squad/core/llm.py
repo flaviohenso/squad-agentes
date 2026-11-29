@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,8 @@ class LLMResponse:
     text: str
     input_tokens: int = 0
     output_tokens: int = 0
+    thinking_tokens: int = 0
+    cache_read_tokens: int = 0
     cost_usd: float = 0.0
 
 
@@ -99,10 +102,14 @@ class AntigravityProvider(LLMProvider):
         if returncode != 0 or data.get("status") != "SUCCESS":
             raise LLMError(f"agy falhou (status={data.get('status')}): {str(data.get('response') or data)[:500]}")
         usage = data.get("usage", {}) or {}
+        cache_read = int(usage.get("cache_read_tokens", 0) or 0)
+        thinking = int(usage.get("thinking_tokens", 0) or 0)
         return LLMResponse(
             text=data.get("response", ""),
-            input_tokens=usage.get("input_tokens", 0) + usage.get("cache_read_tokens", 0),
-            output_tokens=usage.get("output_tokens", 0) + usage.get("thinking_tokens", 0),
+            input_tokens=int(usage.get("input_tokens", 0) or 0) + cache_read,
+            output_tokens=int(usage.get("output_tokens", 0) or 0) + thinking,
+            thinking_tokens=thinking,
+            cache_read_tokens=cache_read,
         )
 
     def _run_agy_process(self, cmd: list[str], workdir: str) -> tuple[int, str, str]:
@@ -259,15 +266,22 @@ class ClaudeCodeProvider(LLMProvider):
             err_msg = data.get("result") or data.get("error") or data.get("response") or data
             raise LLMError(f"claude falhou: {str(err_msg)[:500]}")
         usage = data.get("usage", {}) or {}
+        cache_read = int(usage.get("cache_read_input_tokens", 0) or 0)
         in_tok = (
-            usage.get("input_tokens", 0)
-            + usage.get("cache_read_input_tokens", 0)
-            + usage.get("cache_creation_input_tokens", 0)
+            int(usage.get("input_tokens", 0) or 0)
+            + cache_read
+            + int(usage.get("cache_creation_input_tokens", 0) or 0)
         )
-        out_tok = usage.get("output_tokens", 0)
+        out_tok = int(usage.get("output_tokens", 0) or 0)
         cost = float(data.get("total_cost_usd", 0.0) or 0.0)
         text = data.get("result") if data.get("result") is not None else data.get("response", "")
-        return LLMResponse(text=str(text), input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
+        return LLMResponse(
+            text=str(text),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cache_read_tokens=cache_read,
+            cost_usd=cost,
+        )
 
 
 def create_llm_provider(
@@ -285,25 +299,53 @@ def create_llm_provider(
     4. Fallback padrão: `AntigravityProvider`.
     """
     prov = (provider or os.environ.get("SQUAD_PROVIDER") or "auto").strip().lower()
+    eff = (effort or os.environ.get("SQUAD_EFFORT") or "").strip().lower() or None
     if prov in ("claude", "claude-code", "claudecode"):
-        return ClaudeCodeProvider(timeout=timeout, effort=effort, default_model=default_model)
+        return ClaudeCodeProvider(timeout=timeout, effort=eff, default_model=default_model)
     if prov in ("agy", "antigravity"):
-        return AntigravityProvider(timeout=timeout, effort=effort, default_model=default_model)
+        return AntigravityProvider(timeout=timeout, effort=eff, default_model=default_model)
     if prov != "auto":
         raise ValueError(f"Provedor LLM desconhecido: '{provider}'. Use 'auto', 'agy' ou 'claude'.")
     if shutil.which("agy"):
-        return AntigravityProvider(timeout=timeout, effort=effort, default_model=default_model)
+        return AntigravityProvider(timeout=timeout, effort=eff, default_model=default_model)
     if shutil.which("claude"):
-        return ClaudeCodeProvider(timeout=timeout, effort=effort, default_model=default_model)
-    return AntigravityProvider(timeout=timeout, effort=effort, default_model=default_model)
+        return ClaudeCodeProvider(timeout=timeout, effort=eff, default_model=default_model)
+    return AntigravityProvider(timeout=timeout, effort=eff, default_model=default_model)
 
 
 def extract_json(text: str) -> dict:
-    """Extrai o primeiro objeto JSON de uma resposta (tolera cercas ```json)."""
+    """Extrai o primeiro objeto JSON válido (priorizando bloco cercado ```json e raw_decode)."""
+    for m in re.finditer(r"```(?:json)?\s*\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE):
+        candidate = m.group(1).strip()
+        if candidate.startswith("{"):
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start == -1:
+            break
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        pos = start + 1
+
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end <= start:
         raise LLMError(f"Resposta sem JSON: {text[:200]}")
     try:
-        return json.loads(text[start : end + 1])
+        parsed = json.loads(text[start : end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+        raise LLMError("JSON retornado não é um objeto.")
     except json.JSONDecodeError as e:
         raise LLMError(f"JSON inválido na resposta: {e}") from e

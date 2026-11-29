@@ -88,9 +88,6 @@ def _append_to_kb(repo: Path, rec: LearnedRecord, release_notes: str) -> Path:
     header = "# Knowledge Base & Aprendizado da Squad (L2 / L4 / L5)\n\n"
     existing = path.read_text(encoding="utf-8") if path.exists() else header
     marker = f"## Demanda {rec.demand_key}"
-    if marker in existing:
-        before, _ = existing.split(marker, 1)
-        existing = before.rstrip() + "\n\n"
 
     block = [
         marker,
@@ -108,7 +105,15 @@ def _append_to_kb(repo: Path, rec: LearnedRecord, release_notes: str) -> Path:
     if rec.golden_snippet:
         block.append(f"```java\n{rec.golden_snippet.strip()}\n```")
 
-    path.write_text(existing + "\n".join(block) + "\n\n", encoding="utf-8")
+    block_text = "\n".join(block) + "\n\n"
+    if marker in existing:
+        before, rest = existing.split(marker, 1)
+        next_idx = rest.find("\n## Demanda ")
+        after = rest[next_idx + 1 :] if next_idx != -1 else ""
+        content = before.rstrip() + "\n\n" + block_text + after.lstrip("\n")
+    else:
+        content = existing.rstrip() + "\n\n" + block_text
+    path.write_text(content, encoding="utf-8")
     return path
 
 

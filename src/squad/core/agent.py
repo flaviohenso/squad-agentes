@@ -32,12 +32,23 @@ class Status(str, Enum):
 class Usage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
+    thinking_tokens: int = 0
+    cache_read_tokens: int = 0
     cost_usd: float = 0.0
 
     def add(self, r: LLMResponse) -> None:
         self.input_tokens += r.input_tokens
         self.output_tokens += r.output_tokens
+        self.thinking_tokens += r.thinking_tokens
+        self.cache_read_tokens += r.cache_read_tokens
         self.cost_usd += r.cost_usd
+
+    def merge(self, other: "Usage") -> None:
+        self.input_tokens += other.input_tokens
+        self.output_tokens += other.output_tokens
+        self.thinking_tokens += other.thinking_tokens
+        self.cache_read_tokens += other.cache_read_tokens
+        self.cost_usd += other.cost_usd
 
 
 class AgentResult(BaseModel, Generic[TOut]):
@@ -122,7 +133,7 @@ class BaseAgent(Generic[TIn, TOut]):
     def check_readiness(self, data: BaseModel, usage: Usage) -> list[str]:
         """Retorna lista de lacunas; vazia = pronto."""
         checklist = self.config.readiness_checklist
-        if not checklist:
+        if not checklist or not self.config.llm_readiness:
             return []
         prompt = (
             "Avalie se a ENTRADA abaixo atende a TODOS os itens do checklist (Definition of Ready). "

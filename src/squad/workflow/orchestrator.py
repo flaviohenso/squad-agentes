@@ -239,9 +239,7 @@ def run_squad_workflow(
     active_tracker.set_meta(demand_title=demand.title, repo_name=repo.name, stage_weights=weights)
 
     def account(r: AgentResult) -> None:
-        wf.usage.input_tokens += r.usage.input_tokens
-        wf.usage.output_tokens += r.usage.output_tokens
-        wf.usage.cost_usd += r.usage.cost_usd
+        wf.usage.merge(r.usage)
 
     def finalize_report() -> None:
         try:
@@ -364,9 +362,7 @@ def run_squad_workflow(
             if rev.decision == Decision.EDIT and rev.feedback:
                 extra_usage = Usage()
                 edited_story, edit_errs = po_agent.execute(demand, rev.feedback, extra_usage)
-                wf.usage.input_tokens += extra_usage.input_tokens
-                wf.usage.output_tokens += extra_usage.output_tokens
-                wf.usage.cost_usd += extra_usage.cost_usd
+                wf.usage.merge(extra_usage)
                 if edited_story is None:
                     active_tracker.set_pipeline_stage("po", "failed")
                     err_r = AgentResult(agent=po_res.agent, status=Status.FAILED, gaps=edit_errs, usage=extra_usage)
@@ -697,15 +693,11 @@ def run_squad_workflow(
                 )
                 gf.cleanup_demand_worktrees(demand.key, delete_branches=True)
                 wf.steps.extend(dev_exec.steps)
-                wf.usage.input_tokens += dev_exec.usage.input_tokens
-                wf.usage.output_tokens += dev_exec.usage.output_tokens
-                wf.usage.cost_usd += dev_exec.usage.cost_usd
+                wf.usage.merge(dev_exec.usage)
                 return fail(exp_res, f"04_{exp_res.agent}_{exp_res.status.value}.json", "QA (Exploração de Cenários)")
 
             # Contabiliza Devs
-            wf.usage.input_tokens += dev_exec.usage.input_tokens
-            wf.usage.output_tokens += dev_exec.usage.output_tokens
-            wf.usage.cost_usd += dev_exec.usage.cost_usd
+            wf.usage.merge(dev_exec.usage)
             wf.steps.extend(dev_exec.steps)
             for a in dev_exec.artifacts:
                 if a not in wf.artifacts:
@@ -1033,9 +1025,7 @@ def run_squad_workflow(
                     resume=False,
                     tracker=active_tracker,
                 )
-                wf.usage.input_tokens += arch_exec.usage.input_tokens
-                wf.usage.output_tokens += arch_exec.usage.output_tokens
-                wf.usage.cost_usd += arch_exec.usage.cost_usd
+                wf.usage.merge(arch_exec.usage)
                 for a in arch_exec.artifacts:
                     if a not in wf.artifacts:
                         wf.artifacts.append(a)
@@ -1149,9 +1139,7 @@ def run_squad_workflow(
                 resume=False,
                 tracker=active_tracker,
             )
-            wf.usage.input_tokens += fix_exec.usage.input_tokens
-            wf.usage.output_tokens += fix_exec.usage.output_tokens
-            wf.usage.cost_usd += fix_exec.usage.cost_usd
+            wf.usage.merge(fix_exec.usage)
             for a in fix_exec.artifacts:
                 if a not in wf.artifacts:
                     wf.artifacts.append(a)

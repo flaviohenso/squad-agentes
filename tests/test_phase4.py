@@ -89,7 +89,7 @@ def _plan() -> TestPlan:
 
 def test_qa_explorer_runs_without_dev_code(repo):
     plan_json = _plan().model_dump_json()
-    llm = FakeLLM(READY, plan_json)
+    llm = FakeLLM(plan_json)
     res = QAExplorerAgent(llm, AutoApprover(), repo=repo).run(
         QAExploreInput(demand_key="CLI-10", story=_story(), qa_handoff=QaHandoff(scope="filtro"))
     )
@@ -120,7 +120,7 @@ def test_qa_tester_rejects_production_file_modification(repo):
         summary="s",
         scenario_results=[ScenarioResult(scenario_id="SC-1", status="passed", evidence="ok")],
     ).model_dump_json()
-    llm = FakeLLM(READY, bad_report, good_report)
+    llm = FakeLLM(bad_report, good_report)
     builder = FakeBuilder(BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"))
     res = QATesterAgent(llm, AutoApprover(), repo=repo, builder=builder).run(
         QATestInput(demand_key="CLI-10", story=_story(), test_plan=_plan())
@@ -158,7 +158,7 @@ def test_full_qa_and_po_acceptance_flow(repo):
         "criteria_evaluation": [{"criterion_id": "AC-1", "met": True, "evidence": "SC-1 passou"}],
         "release_notes": "Novo filtro ?email= no GET /api/v1/clientes",
     })
-    llm = FakeLLM(READY, plan_json, READY, qa_json, READY, PRESENT, acc_json)
+    llm = FakeLLM(plan_json, qa_json, PRESENT, acc_json)
     design = TechDesign(
         demand_key="CLI-10",
         summary="s",

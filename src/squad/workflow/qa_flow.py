@@ -100,9 +100,7 @@ def run_qa_and_acceptance(
         active_tracker.status_file = out / "live_status.json"
 
     def account(r: AgentResult) -> None:
-        flow.usage.input_tokens += r.usage.input_tokens
-        flow.usage.output_tokens += r.usage.output_tokens
-        flow.usage.cost_usd += r.usage.cost_usd
+        flow.usage.merge(r.usage)
 
     plan_path = out / "04_test_plan.json"
     if plan_path.exists():

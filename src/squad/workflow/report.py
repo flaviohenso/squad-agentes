@@ -41,6 +41,8 @@ class StepExecutionRecord(BaseModel):
     duration_seconds: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
+    thinking_tokens: int = 0
+    cache_read_tokens: int = 0
     artifact: str | None = None
     errors: list[str] = []
 
@@ -442,7 +444,12 @@ def generate_delivery_report(
         f"| **Cenários de Teste (QA)** | `{len(plan.scenarios) if plan else 0}` | "
         f"{sum(1 for s in qa_rep.scenario_results if s.status == 'passed') if qa_rep else 0} aprovados na auditoria do QA Tester |",
         f"| **Ciclos QA ↔ Dev** | `{wf.qa_dev_cycles}` | Ciclos de validação e correção de bugs |",
-        f"| **Consumo Total de Tokens** | `{total_tokens:,}` | Entrada: `{wf.usage.input_tokens:,}` / Saída: `{wf.usage.output_tokens:,}` |",
+        f"| **Consumo Total de Tokens** | `{total_tokens:,}` | "
+        f"Entrada: `{wf.usage.input_tokens:,}`"
+        + (f" (cache: `{wf.usage.cache_read_tokens:,}`)" if wf.usage.cache_read_tokens else "")
+        + f" / Saída: `{wf.usage.output_tokens:,}`"
+        + (f" (thinking: `{wf.usage.thinking_tokens:,}`)" if wf.usage.thinking_tokens else "")
+        + " |",
         f"| **Tempo de Execução (Nesta Sessão)** | `{total_duration:.1f}s` | Soma do tempo de execução dos agentes acionados |",
     ]
     if wf.branch_name or wf.git_strategy:
@@ -1135,9 +1142,15 @@ def format_terminal_summary(
     sec_num += 1
     lines.append(f"\n{sec_num}. ANÁLISE DE PERFORMANCE E MÉTRICAS")
     lines.append(sub)
+    tok_extras: list[str] = []
+    if wf.usage.cache_read_tokens:
+        tok_extras.append(f"Cache: {wf.usage.cache_read_tokens:,}")
+    if wf.usage.thinking_tokens:
+        tok_extras.append(f"Thinking: {wf.usage.thinking_tokens:,}")
+    extra_str = f" [{' | '.join(tok_extras)}]" if tok_extras else ""
     lines.append(
         f"  • Consumo Total de Tokens : {total_tokens:,} tokens "
-        f"(Input: {wf.usage.input_tokens:,} | Output: {wf.usage.output_tokens:,})"
+        f"(Input: {wf.usage.input_tokens:,} | Output: {wf.usage.output_tokens:,}){extra_str}"
     )
     lines.append(f"  • Tempo de Execução Ativo : {total_duration:.1f}s  |  Ciclos QA ↔ Dev: {wf.qa_dev_cycles}")
     active_steps = [s for s in steps if (s.input_tokens + s.output_tokens) > 0]

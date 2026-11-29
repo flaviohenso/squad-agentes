@@ -192,7 +192,7 @@ def test_dev_agent_uses_edits_recovers_from_patch_error_and_integrates_report_gi
         ],
     })
 
-    llm = FakeLLM(READY, bad_edit, good_edit)
+    llm = FakeLLM(bad_edit, good_edit)
     builder = FakeBuilder(BuildResult(True, 0, "BUILD SUCCESS"))
     dev = DevAgent(llm, AutoApprover(), repo=repo, builder=builder)
     inp = DevInput(
@@ -261,7 +261,7 @@ def test_dev_agent_edits_rollback_on_maven_failure(tmp_path: Path):
             "edits": [{"search": "    Page<Cliente> findByNomeContainingIgnoreCase(String nome, Pageable pageable);\n}", "replace": "    Page<Cliente> findByNomeContainingIgnoreCase(String nome, Pageable pageable);\n    long countByAtivo(boolean ativo);\n}"}],
         }],
     })
-    llm = FakeLLM(READY, bad_java_edit, good_java_edit)
+    llm = FakeLLM(bad_java_edit, good_java_edit)
     builder = FakeBuilder(BuildResult(False, 1, "[ERROR] ';' expected"), BuildResult(True, 0, "BUILD SUCCESS"))
     res = DevAgent(llm, AutoApprover(), repo=repo, builder=builder).run(
         DevInput(
@@ -298,7 +298,7 @@ def test_qa_tester_supports_edits_in_additional_test_changes(tmp_path: Path):
             }
         ],
     })
-    llm = FakeLLM(READY, json.dumps({"understanding": "u", "plan": ["p"], "deliverables": ["d"]}), qa_out)
+    llm = FakeLLM(qa_out)
     builder = FakeBuilder(BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"))
     res = QATesterAgent(llm, AutoApprover(), repo=repo, builder=builder).run(
         QATestInput(

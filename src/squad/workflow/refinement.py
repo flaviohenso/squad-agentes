@@ -67,9 +67,7 @@ def run_refinement(
         active_tracker.status_file = out / "live_status.json"
 
     def account(r: AgentResult) -> None:
-        res.usage.input_tokens += r.usage.input_tokens
-        res.usage.output_tokens += r.usage.output_tokens
-        res.usage.cost_usd += r.usage.cost_usd
+        res.usage.merge(r.usage)
 
     def stop(r: AgentResult) -> RefinementResult:
         res.status, res.stopped_at, res.gaps = f"{r.agent}:{r.status.value}", r.agent, r.gaps or ([r.feedback] if r.feedback else [])

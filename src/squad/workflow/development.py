@@ -179,9 +179,7 @@ def execute_dev_waves(
         return task, agent_name, r, time.perf_counter() - t0, task_branch
 
     def _account(r: AgentResult) -> None:
-        exec_res.usage.input_tokens += r.usage.input_tokens
-        exec_res.usage.output_tokens += r.usage.output_tokens
-        exec_res.usage.cost_usd += r.usage.cost_usd
+        exec_res.usage.merge(r.usage)
 
     for wave_idx, wave in enumerate(waves, 1):
         if tracker is not None:
@@ -411,6 +409,8 @@ def execute_dev_waves(
                         duration_seconds=dt,
                         input_tokens=r.usage.input_tokens,
                         output_tokens=r.usage.output_tokens,
+                        thinking_tokens=r.usage.thinking_tokens,
+                        cache_read_tokens=r.usage.cache_read_tokens,
                         artifact=art,
                     )
                 )

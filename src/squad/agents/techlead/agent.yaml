@@ -28,7 +28,6 @@ skills:
       - thread
       - virtual threads
       - loom
-      - java 21
       - thread pool
       - completablefuture
       - structured concurrency
