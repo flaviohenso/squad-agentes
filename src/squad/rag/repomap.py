@@ -29,10 +29,11 @@ def build_repo_map(repo: Path, max_chars: int = 6000) -> str:
     """Mapa compacto: por pacote, cada tipo de produção com estereótipo, endpoints e assinaturas públicas."""
     store = Store(db_path_for(repo))
     try:
-        syms = store.symbols()
+        syms = [s for s in store.symbols() if (repo / s["path"]).is_file()]
         eps: dict[str, list] = defaultdict(list)
         for e in store.endpoints():
-            eps[e["handler_fqn"]].append(f"{e['http']} {e['path']}")
+            if (repo / e["file"]).is_file():
+                eps[e["handler_fqn"]].append(f"{e['http']} {e['path']}")
         by_pkg: dict[str, list] = defaultdict(list)
         for s in syms:
             by_pkg[s["package"] or "(default)"].append(s)
@@ -59,7 +60,14 @@ def _public_signatures(repo: Path, paths: set[str]) -> dict[str, list[str]]:
     for rel in paths:
         if not rel.endswith(".java"):
             continue
-        for t in parse_java((repo / rel).read_bytes()).types:
+        file_path = repo / rel
+        if not file_path.is_file():
+            continue
+        try:
+            raw = file_path.read_bytes()
+        except OSError:
+            continue
+        for t in parse_java(raw).types:
             out[t.fqn] = [re.sub(r"^public\s+", "", m.signature) for m in t.methods
                           if not m.is_ctor and (m.visibility == "public" or t.kind == "interface")]
     return out
@@ -93,16 +101,22 @@ def build_profile(repo: Path) -> str:
     repo = repo.resolve()
     store = Store(db_path_for(repo))
     try:
-        syms = store.symbols()
-        endpoints = store.endpoints()
-        tests = store.db.execute("SELECT COUNT(*) FROM symbols WHERE is_test=1").fetchone()[0]
+        all_syms = [s for s in store.symbols(include_tests=True) if (repo / s["path"]).is_file()]
+        syms = [s for s in all_syms if not s["is_test"]]
+        endpoints = [e for e in store.endpoints() if (repo / e["file"]).is_file()]
+        tests = sum(1 for s in all_syms if s["is_test"])
     finally:
         store.close()
     info = _pom_info(repo)
     layers = Counter(s["stereotype"] for s in syms)
     pkgs = sorted({s["package"] for s in syms if s["package"]})
-    src = {rel: (repo / rel).read_text(encoding="utf-8", errors="replace")
-           for rel, _, kind in iter_files(repo) if kind == "java"}
+    src = {}
+    for rel, path, kind in iter_files(repo):
+        if kind == "java" and path.is_file():
+            try:
+                src[rel] = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
     main_src = "\n".join(t for r, t in src.items() if "src/test/" not in r)
     test_src = "\n".join(t for r, t in src.items() if "src/test/" in r)
     migrations = [rel for rel, _, kind in iter_files(repo) if kind == "migration"]

@@ -93,3 +93,53 @@ def test_repo_map_and_profile(repo):
     assert len(build_repo_map(repo, max_chars=200)) <= 230
     p = build_profile(repo)
     assert "Spring Boot: 4.0.8" in p and "ProblemDetail" in p and "@WebMvcTest" in p
+
+
+def test_stale_index_after_branch_switch_and_dev_gather_context(repo):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from squad.agents.dev.agent import DevAgent
+    from squad.core.approval import AutoApprover
+    from squad.core.llm import LLMProvider, LLMResponse
+    from squad.models import DevInput, DevTask
+
+    # Simula arquivo de outra branch (ex.: CLI-30) que estava indexado em index.db
+    ghost = repo / "src/main/java/com/example/clientes/dto/ClienteReativacaoLoteRequest.java"
+    ghost.write_text("package com.example.clientes.dto;\npublic record ClienteReativacaoLoteRequest(java.util.List<Long> ids) {}\n")
+    index_repo(repo)
+    # Ao trocar de branch, o arquivo deixa de existir mas index.db ainda guarda o registro antigo
+    ghost.unlink()
+
+    # build_repo_map e build_profile nunca podem lançar FileNotFoundError
+    rmap = build_repo_map(repo)
+    prof = build_profile(repo)
+    assert "ClienteReativacaoLoteRequest" not in rmap
+    assert "ClienteController" in rmap and "Spring Boot" in prof
+
+    # Chamadas concorrentes a index_repo devem ser thread-safe e limpar o fantasma
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(index_repo, repo) for _ in range(4)]
+        for f in futs:
+            f.result()
+    assert "ClienteReativacaoLoteRequest" not in {s["name"] for s in Store(db_path_for(repo)).symbols()}
+
+    # Simula exatamente a coleta de contexto do DevAgent após troca de branch com DB sujo
+    ghost.write_text("package com.example.clientes.dto;\npublic record ClienteReativacaoLoteRequest(java.util.List<Long> ids) {}\n")
+    index_repo(repo)
+    ghost.unlink()
+
+    class _DummyLLM(LLMProvider):
+        def complete(self, prompt: str, *, system: str = "", model: str | None = None) -> LLMResponse:
+            return LLMResponse(text="{}")
+
+    dev = DevAgent(_DummyLLM(), AutoApprover(), repo=repo)
+    ctx = dev.gather_context(
+        DevInput(
+            demand_key="CLI-31",
+            design_summary="Endpoint PATCH /api/v1/clientes/{id}/nome",
+            approach="Adicionar DTO e serviço",
+            task=DevTask(id="T1", title="Atualizar nome", description="Criar DTO"),
+        )
+    )
+    assert "ClienteReativacaoLoteRequest" not in ctx
+    assert "ClienteController" in ctx

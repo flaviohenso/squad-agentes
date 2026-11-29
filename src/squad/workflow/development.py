@@ -25,7 +25,7 @@ from squad.models import (
     RefinedStory,
     TechDesign,
 )
-from squad.rag.indexer import db_path_for, index_repo
+from squad.rag.indexer import index_repo
 from squad.workflow.report import StepExecutionRecord
 
 
@@ -115,8 +115,7 @@ def execute_dev_waves(
     target_tasks = list(tasks) if tasks is not None else list(design.tasks)
     feedback_map = extra_feedback_by_task or {}
 
-    if not db_path_for(repo).exists():
-        index_repo(repo)
+    index_repo(repo)
     before_lock = threading.Lock()
     use_worktrees = gitflow.is_git_repo() and bool(branch_info.branch_name)
     waves = topological_waves(target_tasks)

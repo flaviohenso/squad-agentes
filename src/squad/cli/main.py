@@ -12,11 +12,13 @@ from squad.core.approval import CLIApprover
 from squad.core.llm import create_llm_provider
 
 from squad.cli.skills import skills_app  # noqa: E402
+from squad.cli.telegram import telegram_app  # noqa: E402
 from squad.cli.workspace import workspace_app  # noqa: E402
 
 app = typer.Typer(help="Squad multi-agente")
 app.add_typer(skills_app, name="skills")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(telegram_app, name="telegram")
 
 
 def _resolve_repos_for_demand(demand, repo: Path | None) -> list[Path]:
@@ -166,6 +168,58 @@ def _run_with_live_ui(tracker, dashboard: bool, json_output: bool, fn):
     return fn()
 
 
+def _run_tracked_with_channels(
+    tracker,
+    dashboard: bool,
+    json_output: bool,
+    telegram: bool | None,
+    remote_only: bool,
+    fn,
+):
+    """Inicializa opcionalmente o canal Telegram (fail-safe) e executa com Live UI + cleanup."""
+    import html
+
+    from squad.core.remote import (
+        DualApprover,
+        TelegramBridge,
+        load_telegram_config,
+        resolve_telegram_enabled,
+    )
+
+    cli_approver = CLIApprover(tracker=tracker)
+    bridge = None
+    approver = cli_approver
+    if not json_output:
+        cfg = load_telegram_config()
+        if resolve_telegram_enabled(telegram, remote_only, cfg):
+            candidate = TelegramBridge(tracker, cfg)
+            if candidate.start():
+                bridge = candidate
+                approver = DualApprover(cli_approver, bridge, tracker=tracker, remote_only=remote_only)
+            elif remote_only:
+                tracker.add_event(
+                    "telegram",
+                    "--remote-only solicitado mas Telegram indisponível; seguindo no terminal.",
+                    level="warning",
+                )
+
+    try:
+        res = _run_with_live_ui(tracker, dashboard, json_output, lambda: fn(approver))
+        if bridge is not None and bridge.is_active:
+            status_val = str(getattr(res, "status", "done"))
+            dkey = str(getattr(res, "demand_key", None) or tracker.snapshot().demand_key)
+            pr_url = getattr(res, "pr_url", None)
+            badge = "✅" if status_val == "done" else ("🚧" if status_val in ("blocked", "impeded") else "❌")
+            note = f"{badge} <b>{html.escape(dkey)}</b> finalizado (status=<code>{html.escape(status_val)}</code>)"
+            if pr_url:
+                note += f"\n🔗 PR: {html.escape(str(pr_url))}"
+            bridge.notify_milestone(note)
+        return res
+    finally:
+        if bridge is not None:
+            bridge.stop()
+
+
 def _load_demand_with_warnings(
     demand_file: Path,
     *,
@@ -237,6 +291,8 @@ def run_demand(
     tech_lead_mode: str = typer.Option("design", "--tech-lead-mode", help="Atuação do Tech Lead: design, align (RAG + spec humana) ou skip"),
     tech_design: Path | None = typer.Option(None, "--tech-design", exists=True, dir_okay=False, help="TechDesign JSON pronto para uso com --tech-lead-mode skip"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
+    telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
+    remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
 ) -> None:
     """Executa Demanda → PO → Tech Lead (descobre automaticamente os projetos afetados se --repo for omitido)."""
     from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
@@ -257,15 +313,17 @@ def run_demand(
             status_file=target_repo / ".squad" / "demands" / demand.key / "live_status.json",
             stage_weights=REFINEMENT_WEIGHTS,
         )
-        res = _run_with_live_ui(
+        res = _run_tracked_with_channels(
             tracker,
             dashboard,
             False,
-            lambda: run_refinement(
+            telegram,
+            remote_only,
+            lambda approver: run_refinement(
                 demand,
                 target_repo,
                 llm,
-                CLIApprover(tracker=tracker),
+                approver,
                 review_po_output=review_po,
                 tracker=tracker,
                 skip_po=skip_po,
@@ -289,6 +347,8 @@ def run_dev(
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` após cada tarefa"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
+    telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
+    remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
 ) -> None:
     """Executa os agentes Engenheiros de Software (Devs) para as tarefas do TechDesign."""
     from squad.core.events import DEV_ONLY_WEIGHTS, ProgressTracker
@@ -309,16 +369,18 @@ def run_dev(
         status_file=base / "live_status.json",
         stage_weights=DEV_ONLY_WEIGHTS,
     )
-    res = _run_with_live_ui(
+    res = _run_tracked_with_channels(
         tracker,
         dashboard,
         False,
-        lambda: run_development(
+        telegram,
+        remote_only,
+        lambda approver: run_development(
             story,
             design,
             target_repo,
             llm,
-            CLIApprover(tracker=tracker),
+            approver,
             run_build=not no_build,
             task_id=task_id,
             tracker=tracker,
@@ -433,6 +495,8 @@ def run_qa(
     provider: str = typer.Option("auto", "--provider", help="Provedor CLI de LLM: auto, agy ou claude"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` no QA Tester"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
+    telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
+    remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
 ) -> None:
     """Executa QA Explorer (cenários) → QA Tester (testes) → PO Acceptor (aprovação final)."""
     from squad.core.events import QA_ONLY_WEIGHTS, ProgressTracker
@@ -457,16 +521,18 @@ def run_qa(
         status_file=base / "live_status.json",
         stage_weights=QA_ONLY_WEIGHTS,
     )
-    flow = _run_with_live_ui(
+    flow = _run_tracked_with_channels(
         tracker,
         dashboard,
         False,
-        lambda: run_qa_and_acceptance(
+        telegram,
+        remote_only,
+        lambda approver: run_qa_and_acceptance(
             story,
             design,
             target_repo,
             llm,
-            CLIApprover(tracker=tracker),
+            approver,
             run_build=not no_build,
             tracker=tracker,
         ),
@@ -528,6 +594,8 @@ def run_workflow_cmd(
     tech_review: bool = typer.Option(True, "--tech-review/--no-tech-review", help="Executar Code Review arquitetural do Tech Lead após os Devs"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
     json_output: bool = typer.Option(False, "--json", help="Exibir saída apenas como JSON bruto"),
+    telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
+    remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
 ) -> None:
     """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → Tech Lead Review → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
     from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
@@ -550,15 +618,17 @@ def run_workflow_cmd(
             status_file=target_repo / ".squad" / "demands" / demand.key / "live_status.json",
             stage_weights=weights,
         )
-        wf = _run_with_live_ui(
+        wf = _run_tracked_with_channels(
             tracker,
             dashboard,
             json_output,
-            lambda: run_squad_workflow(
+            telegram,
+            remote_only,
+            lambda approver: run_squad_workflow(
                 demand,
                 target_repo,
                 llm,
-                CLIApprover(tracker=tracker),
+                approver,
                 run_build=not no_build,
                 resume=not no_resume,
                 review_po_output=review_po,

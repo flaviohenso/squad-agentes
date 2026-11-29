@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,19 @@ from .store import Store
 SKIP_DIRS = {".git", ".squad", "target", "build", ".idea", ".vscode", "node_modules", ".mvn", ".gradle"}
 MAX_CHUNK_CHARS = 4000
 INDEX_DIR = ".squad"
+
+_LOCK_GUARD = threading.Lock()
+_INDEX_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _lock_for_db(target_db: Path) -> threading.Lock:
+    resolved = target_db.resolve()
+    with _LOCK_GUARD:
+        lock = _INDEX_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _INDEX_LOCKS[resolved] = lock
+        return lock
 
 
 @dataclass
@@ -104,33 +118,38 @@ def _index_java(store: Store, rel: str, text: str, is_test: bool) -> None:
 
 def index_repo(repo_path: str | Path, db_path: str | Path | None = None) -> IndexStats:
     repo = Path(repo_path).resolve()
-    store = Store(db_path or db_path_for(repo))
+    target_db = Path(db_path) if db_path is not None else db_path_for(repo)
     stats = IndexStats()
-    try:
-        known = store.file_hashes()
-        seen: set[str] = set()
-        for rel, path, kind in iter_files(repo):
-            seen.add(rel)
-            raw = path.read_bytes()
-            digest = hashlib.sha1(raw).hexdigest()
-            if known.get(rel) == digest:
-                stats.unchanged += 1
-                continue
-            if rel in known:
+    with _lock_for_db(target_db):
+        store = Store(target_db)
+        try:
+            known = store.file_hashes()
+            seen: set[str] = set()
+            for rel, path, kind in iter_files(repo):
+                try:
+                    raw = path.read_bytes()
+                except FileNotFoundError:
+                    continue
+                seen.add(rel)
+                digest = hashlib.sha1(raw).hexdigest()
+                if known.get(rel) == digest:
+                    stats.unchanged += 1
+                    continue
+                if rel in known:
+                    store.delete_file(rel)
+                    stats.changed += 1
+                else:
+                    stats.added += 1
+                text = raw.decode("utf-8", errors="replace")
+                if kind == "java":
+                    _index_java(store, rel, text, "src/test/" in rel)
+                else:
+                    store.add_chunk(rel.rsplit("/", 1)[-1], text[:MAX_CHUNK_CHARS], rel, rel, kind, 1, text.count("\n") + 1)
+                store.add_file(rel, digest, kind)
+            for rel in set(known) - seen:
                 store.delete_file(rel)
-                stats.changed += 1
-            else:
-                stats.added += 1
-            text = raw.decode("utf-8", errors="replace")
-            if kind == "java":
-                _index_java(store, rel, text, "src/test/" in rel)
-            else:
-                store.add_chunk(rel.rsplit("/", 1)[-1], text[:MAX_CHUNK_CHARS], rel, rel, kind, 1, text.count("\n") + 1)
-            store.add_file(rel, digest, kind)
-        for rel in set(known) - seen:
-            store.delete_file(rel)
-            stats.removed += 1
-        store.commit()
-    finally:
-        store.close()
+                stats.removed += 1
+            store.commit()
+        finally:
+            store.close()
     return stats

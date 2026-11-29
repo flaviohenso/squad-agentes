@@ -50,8 +50,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
 
     def gather_context(self, data: BaseModel) -> str:
         inp: DevInput = data  # type: ignore[assignment]
-        if not db_path_for(self.meta_repo).exists():
-            index_repo(self.meta_repo)
+        index_repo(self.meta_repo)
         parts = [
             "### Perfil do projeto\n" + build_profile(self.meta_repo).strip(),
             "### Mapa do repositório\n" + build_repo_map(self.meta_repo, max_chars=3000),

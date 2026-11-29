@@ -14,8 +14,7 @@ def build_context(repo: str | Path, query: str, *, max_chars: int = 12000, k: in
     """Contexto em 2 estágios, dentro de `max_chars`:
     1. visão geral barata (perfil + memória aprendida + mapa); 2. só os trechos e o impacto do que a consulta tocar."""
     repo = Path(repo).resolve()
-    if not db_path_for(repo).exists():
-        index_repo(repo)
+    index_repo(repo)
     store = Store(db_path_for(repo))
     try:
         mem_hits = store.search(query, k=2, kinds=["memory"])

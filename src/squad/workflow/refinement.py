@@ -18,7 +18,7 @@ from squad.core.approval import Approver, Decision
 from squad.core.events import REFINEMENT_WEIGHTS, ProgressTracker
 from squad.core.llm import LLMProvider
 from squad.models import Demand, TechDesign, TechLeadInput
-from squad.rag.indexer import db_path_for, index_repo
+from squad.rag.indexer import index_repo
 from squad.workflow.intake import prepare_skipped_po_story, resolve_effective_tech_lead_mode
 from squad.workflow.report import generate_po_refinement_report, generate_tech_design_report
 
@@ -123,8 +123,7 @@ def run_refinement(
         active_tracker.set_pipeline_stage("po", "done")
         active_tracker.add_event("po-refiner", f"História refinada ({len(story_obj.acceptance_criteria)} ACs).", level="success")
 
-    if not db_path_for(repo).exists():
-        index_repo(repo)
+    index_repo(repo)
 
     effective_tl_mode = resolve_effective_tech_lead_mode(demand, tech_lead_mode, tech_design_override)
     if effective_tl_mode == "skip":

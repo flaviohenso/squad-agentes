@@ -1,0 +1,20 @@
+{
+  "key": "CLI-31",
+  "title": "Endpoint para atualização parcial apenas do nome do cliente",
+  "description": "Como consumidor da API de clientes (clientes-api) — como portal cadastral e atendimento —, preciso de um endpoint dedicado PATCH /api/v1/clientes/{id}/nome no ClienteController para atualizar exclusivamente o nome de um cliente através do ClienteService e ClienteRepository, sem exigir o reenvio do e-mail como ocorre hoje no PUT /api/v1/clientes/{id}.\n\nRegras de negócio e escopo:\n- Receber JSON {\"nome\": \"<novo-nome>\"} via novo record DTO `AtualizarNomeRequest` com Bean Validation (`@NotBlank`, `@Size(min = 2, max = 120)`).\n- Aplicar `trim()` em `nome` antes de validar tamanho mínimo real e persistir na entidade `Cliente` (rejeitando nomes com espaços que resultem em tamanho < 2 após `trim()` com HTTP 400 Bad Request).\n- Se o cliente `{id}` não existir, lançar `ClienteNaoEncontradoException` retornando HTTP 404 Not Found em `ProblemDetail`, seguindo o padrão atual da API.\n- Operação idempotente: se o novo nome for igual ao nome atual, retornar HTTP 200 OK normalmente.\n- Regra para cliente inativo: a atualização do nome é permitida mesmo quando `ativo=false`, preservando integralmente `email`, `ativo` e `criadoEm` (sem reativar automaticamente).\n- Em caso de sucesso, retornar HTTP 200 OK com `ClienteResponse` atualizado.\n\nFora de escopo e requisitos não funcionais:\n- Não alterar schema de banco/Flyway nem alterar o comportamento do endpoint existente `PUT /api/v1/clientes/{id}`.\n- Manter o padrão aberto atual da API, sem autenticação adicional ou rate limit nesta demanda.\n- Não registrar PII (como `email`) em logs de erro ou exceções.",
+  "issue_type": "Story",
+  "priority": "Medium",
+  "reporter": "Time de Produto",
+  "labels": [
+    "clientes",
+    "api",
+    "clientes-api"
+  ],
+  "acceptance_criteria": [
+    "PATCH /api/v1/clientes/{id}/nome com nome válido deve atualizar apenas o nome, retornar HTTP 200 OK com ClienteResponse atualizado e preservar email, ativo e criadoEm.",
+    "PATCH /api/v1/clientes/{id}/nome com espaços nas extremidades (ex.: \"  Maria Silva  \") deve aplicar trim() antes de persistir e retornar \"Maria Silva\" no ClienteResponse.",
+    "PATCH /api/v1/clientes/{id}/nome para cliente com ativo=false deve atualizar o nome mantendo ativo=false (sem reativação automática) e retornar HTTP 200 OK.",
+    "PATCH /api/v1/clientes/{id}/nome para id inexistente deve retornar HTTP 404 Not Found no formato ProblemDetail.",
+    "PATCH /api/v1/clientes/{id}/nome com payload inválido (nome ausente, em branco, menor que 2 caracteres úteis ou maior que 120 caracteres) deve retornar HTTP 400 Bad Request."
+  ]
+}

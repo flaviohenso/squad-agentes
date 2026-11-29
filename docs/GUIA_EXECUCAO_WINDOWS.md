@@ -211,21 +211,32 @@ uv run squad impact C:\Users\%USERNAME%\dev\apis\clientes-api ClienteRepository
 
 ## 6. Passo 4 — Executar Demandas, Gates Humanos e Retomada
 
-### 6.1 Testar roteamento e executar o fluxo completo
+### 6.1 Testar roteamento, converter exportações do Jira e executar o fluxo completo
 
 ```cmd
 cd C:\Users\%USERNAME%\dev\Agentes
 
-:: Simula qual(is) API(s) do catálogo serão afetadas pela demanda (0 tokens)
+:: (Opcional) Converter história exportada do Jira (.txt, .md ou .xml) para JSON antes de rodar
+uv run squad parse-demand C:\caminho\PROJ-123.txt -o PROJ-123.json
+
+:: Simula qual(is) API(s) do catálogo serão afetadas pela demanda (0 tokens) — aceita .json, .txt, .md ou .xml
 uv run squad workspace route examples\demands\CLI-25-reativar-e-filtrar-ativo.json
 
 :: Executa o workflow completo usando Claude Code (recomendado no Windows)
 uv run squad run-workflow examples\demands\CLI-25-reativar-e-filtrar-ativo.json --provider claude --model sonnet
+
+:: Fast-track quando PO e Tech Lead humanos já definiram critérios e abordagem técnica
+uv run squad run-workflow C:\caminho\PROJ-123.txt --skip-po --tech-spec C:\caminho\spec.md --provider claude --model sonnet
 ```
 
 Para informar o repositório explicitamente (sem depender do catálogo):
 ```cmd
 uv run squad run-workflow C:\caminho\demanda.json --repo C:\Users\%USERNAME%\dev\apis\clientes-api --provider claude --model sonnet
+```
+
+Para acompanhar o progresso em tempo real em uma segunda janela do `cmd.exe`:
+```cmd
+uv run squad watch CLI-25
 ```
 
 ### 6.2 Como funcionam os Gates Humanos e Checkpoints
@@ -283,6 +294,15 @@ Ao concluir uma demanda:
 2. **Controle do que entra no Git das APIs:**
    - O `GitFlowManager` cria automaticamente `<repo>\.squad\.gitignore` com `*` para impedir que `index.db*`, `worktrees/` e `demands/*/before/` sujem commits de código.
    - Se quiser versionar apenas a memória/relatórios (`KNOWLEDGE_BASE.md`, `PROJECT_PROFILE.md`, `RELATORIO_ENTREGA.md`), ajuste `<repo>\.squad\.gitignore` conforme a política do seu time.
+
+3. **Monitoramento e Aprovação Remota via Telegram (Opcional / Fail-Safe):**
+   - Funciona normalmente atrás de proxy corporativo usando as mesmas variáveis `HTTP_PROXY` / `HTTPS_PROXY` e suporte nativo a terminal Windows (`msvcrt`), sem precisar abrir portas no firewall nem instalar bibliotecas extras:
+     ```cmd
+     uv run squad telegram chat-id --token SEU_BOT_TOKEN --save
+     uv run squad telegram check
+     uv run squad run-workflow PROJ-123.txt --telegram
+     ```
+   - Se a rede da empresa bloquear `api.telegram.org`, o `squad` registra apenas um aviso no dashboard e continua funcionando 100% pelo terminal local.
 
 ---
 

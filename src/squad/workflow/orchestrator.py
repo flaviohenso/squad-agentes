@@ -49,7 +49,7 @@ from squad.models import (
     TestPlan,
 )
 from squad.rag.curator import curate_demand_knowledge
-from squad.rag.indexer import db_path_for, index_repo
+from squad.rag.indexer import index_repo
 from squad.workflow.development import execute_dev_waves
 from squad.workflow.intake import prepare_skipped_po_story, resolve_effective_tech_lead_mode
 from squad.workflow.report import (
@@ -276,6 +276,9 @@ def run_squad_workflow(
         finalize_report()
         return wf
 
+    # Garante índice RAG alinhado com a branch atual desde o início (incremental por SHA-1)
+    index_repo(repo)
+
     # 1. PO Refinamento (ou conversão determinística com --skip-po)
     story_file = out / "01_refined_story.json"
     if resume and story_file.exists():
@@ -453,8 +456,7 @@ def run_squad_workflow(
             )
 
         # Garante índice RAG antes da validação/atuação do Tech Lead
-        if not db_path_for(repo).exists():
-            index_repo(repo)
+        index_repo(repo)
 
         # 2. Tech Lead (Desenho Técnico, Alinhamento RAG ou Skip c/ TechDesign pronto)
         design_file = out / "02_tech_design.json"
@@ -564,8 +566,8 @@ def run_squad_workflow(
             gf.reset_demand_branch(demand.key, branch_info.branch_name, branch_info.base_branch)
             need_branch_reset = False
 
-        if not db_path_for(repo).exists():
-            index_repo(repo)
+        # Atualiza índice após criação/checkout/reset da branch da demanda
+        index_repo(repo)
 
         # 3. Loop interno: [Devs (worktrees paralelas) ‖ QA Explorer] com resolução de impedimentos pelo TechLead
         restart_from_techlead = False
