@@ -6,7 +6,15 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
+from squad.core.security import (
+    build_sanitized_subprocess_env,
+    redact_secrets,
+    safe_resolve_in_repo,
+    validate_file_access,
+    validate_test_class_name,
+)
 from squad.models import FileChange, TextEdit
 
 
@@ -22,11 +30,20 @@ class BuildResult:
 
 
 class BuildRunner:
-    """Executa o build/testes do repositório (padrão: `mvn -B test`)."""
+    """Executa o build/testes do repositório (padrão: `mvn -B test`) com ambiente sanitizado e opcionalmente em Docker."""
 
-    def __init__(self, cmd: list[str] | None = None, timeout: int = 300):
+    def __init__(
+        self,
+        cmd: list[str] | None = None,
+        timeout: int = 300,
+        *,
+        sanitize_env: bool = True,
+        docker_image: str | None = None,
+    ):
         self.cmd = cmd or ["mvn", "-B", "test"]
         self.timeout = timeout
+        self.sanitize_env = sanitize_env
+        self.docker_image = (docker_image or "").strip() or None
 
     def _resolve_cmd(self, repo: Path) -> list[str]:
         exe = self.cmd[0]
@@ -41,29 +58,54 @@ class BuildRunner:
         return list(self.cmd)
 
     def build_command(self, repo: Path, *, test_classes: list[str] | None = None) -> list[str]:
-        cmd = self._resolve_cmd(repo)
+        cmd = list(self.cmd) if self.docker_image else self._resolve_cmd(repo)
         if test_classes:
             exe_name = Path(cmd[0]).name.lower()
             if exe_name.startswith("mvn"):
-                unique = sorted({c.strip() for c in test_classes if c and c.strip()})
+                unique = sorted({validate_test_class_name(c) for c in test_classes if c and c.strip()})
                 if unique:
                     cmd = [
                         *cmd,
                         f"-Dtest={','.join(unique)}",
                         "-Dsurefire.failIfNoSpecifiedTests=false",
                     ]
+        if self.docker_image:
+            repo_resolved = str(Path(repo).resolve())
+            m2_dir = Path.home() / ".m2"
+            docker_cmd = [
+                shutil.which("docker") or "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "-v",
+                f"{repo_resolved}:/workspace",
+                "-w",
+                "/workspace",
+            ]
+            if m2_dir.is_dir():
+                docker_cmd += ["-v", f"{m2_dir}:/root/.m2:ro"]
+            docker_cmd.append(self.docker_image)
+            docker_cmd.extend(cmd)
+            return docker_cmd
         return cmd
 
     def run(self, repo: Path, *, test_classes: list[str] | None = None) -> BuildResult:
         cmd = self.build_command(repo, test_classes=test_classes)
+        run_env = build_sanitized_subprocess_env() if self.sanitize_env else None
         try:
-            proc = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=self.timeout)
+            proc = subprocess.run(cmd, cwd=repo, env=run_env, capture_output=True, text=True, timeout=self.timeout)
         except subprocess.TimeoutExpired:
             return BuildResult(False, 124, f"Build excedeu {self.timeout}s")
         except FileNotFoundError:
-            return BuildResult(False, 127, f"Executável '{self.cmd[0]}' não encontrado no PATH nem wrapper mvnw no repositório.")
+            missing = "docker" if self.docker_image else self.cmd[0]
+            return BuildResult(False, 127, f"Executável '{missing}' não encontrado no PATH nem wrapper mvnw no repositório.")
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        return BuildResult(proc.returncode == 0, proc.returncode, _compact_maven_output(out))
+        return BuildResult(proc.returncode == 0, proc.returncode, redact_secrets(_compact_maven_output(out)))
 
 
 def _compact_maven_output(out: str, max_chars: int = 4500) -> str:
@@ -113,20 +155,31 @@ def _compact_maven_output(out: str, max_chars: int = 4500) -> str:
     return text[-max_chars:]
 
 
-def _safe_target(repo: Path, rel_path: str) -> Path:
-    repo = repo.resolve()
-    target = (repo / rel_path).resolve()
-    if repo not in target.parents and target != repo:
-        raise ValueError(f"Caminho fora do repositório recusado: {rel_path}")
-    return target
+def _safe_target(
+    repo: Path,
+    rel_path: str,
+    *,
+    scope: Literal["dev", "qa_test", "any"] = "any",
+    allow_build_edits: bool = True,
+) -> Path:
+    if scope == "any":
+        resolved, _ = safe_resolve_in_repo(repo, rel_path)
+        return validate_file_access(repo, rel_path, scope="any", allow_build_edits=True)
+    return validate_file_access(repo, rel_path, scope=scope, allow_build_edits=allow_build_edits)
 
 
-def snapshot_files(repo: Path, paths: list[str]) -> dict[str, bytes | None]:
+def snapshot_files(
+    repo: Path,
+    paths: list[str],
+    *,
+    scope: Literal["dev", "qa_test", "any"] = "any",
+    allow_build_edits: bool = True,
+) -> dict[str, bytes | None]:
     snap: dict[str, bytes | None] = {}
     for rel in paths:
         if rel in snap:
             continue
-        p = _safe_target(repo, rel)
+        p = _safe_target(repo, rel, scope=scope, allow_build_edits=allow_build_edits)
         snap[rel] = p.read_bytes() if p.exists() else None
     return snap
 
@@ -280,7 +333,13 @@ def _apply_edits_to_text(original: str, edits: list[TextEdit], patch_text: str, 
     return _restore_eol(working, eol)
 
 
-def apply_changes_materialized(repo: Path, changes: list[FileChange]) -> list[FileChange]:
+def apply_changes_materialized(
+    repo: Path,
+    changes: list[FileChange],
+    *,
+    scope: Literal["dev", "qa_test", "any"] = "any",
+    allow_build_edits: bool = True,
+) -> list[FileChange]:
     """Valida e aplica mudanças (create/delete/modify por `edits`, `patch` ou `content`) atomicamente.
 
     Retorna cópias dos `FileChange` com `content` materializado pós-edição para preservação em checkpoints,
@@ -298,7 +357,7 @@ def apply_changes_materialized(repo: Path, changes: list[FileChange]) -> list[Fi
         return val
 
     for ch in changes:
-        p = _safe_target(repo, ch.path)
+        p = _safe_target(repo, ch.path, scope=scope, allow_build_edits=allow_build_edits)
         has_edits = bool(ch.edits)
         has_patch = bool(ch.patch and ch.patch.strip())
         has_content = bool(ch.content)

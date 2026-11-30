@@ -24,6 +24,7 @@ from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS,
 from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
+from squad.core.security import validate_demand_key
 from squad.models import (
     BugReport,
     Demand,
@@ -215,8 +216,10 @@ def run_squad_workflow(
     tech_lead_mode: Literal["design", "align", "skip"] = "design",
     tech_design_override: TechDesign | None = None,
     targeted_tests: bool = False,
+    allow_build_edits: bool = False,
 ) -> SquadWorkflowResult:
     """Executa o grafo completo da Squad com paralelismo em worktrees, escalonamento de impedimentos e loop QA↔Dev."""
+    validate_demand_key(demand.key)
     repo = Path(repo).resolve()
     out = out_dir or repo / ".squad" / "demands" / demand.key
     imp_dir = out / "impediments"
@@ -608,6 +611,7 @@ def run_squad_workflow(
                     builder=builder,
                     run_build=run_build,
                     targeted_tests=targeted_tests,
+                    allow_build_edits=allow_build_edits,
                     resume=inner_resume,
                     tracker=active_tracker,
                 )
@@ -1024,6 +1028,7 @@ def run_squad_workflow(
                     tasks=[arch_task],
                     builder=builder,
                     run_build=run_build,
+                    allow_build_edits=allow_build_edits,
                     resume=False,
                     tracker=active_tracker,
                 )
@@ -1138,6 +1143,7 @@ def run_squad_workflow(
                 tasks=[bug_task],
                 builder=builder,
                 run_build=run_build,
+                allow_build_edits=allow_build_edits,
                 resume=False,
                 tracker=active_tracker,
             )

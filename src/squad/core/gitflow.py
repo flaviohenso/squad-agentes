@@ -23,6 +23,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from squad.core.approval import Approver
+from squad.core.security import sanitize_remote_url, validate_demand_key
 from squad.models import (
     Demand,
     DevOutput,
@@ -232,15 +233,16 @@ class GitFlowManager:
 
     def compute_demand_branch_name(self, demand: Demand) -> tuple[str, bool]:
         """Retorna `(branch_name, is_hotfix)` de acordo com o tipo e prioridade da demanda."""
+        safe_key = validate_demand_key(demand.key)
         issue_type = (demand.issue_type or "Story").strip().lower()
         priority = (demand.priority or "Medium").strip().lower()
         slug = slugify_branch_part(demand.title)
 
         if issue_type == "hotfix" or (issue_type in ("bug", "bugfix", "defect") and priority in ("highest", "critical", "blocker")):
-            return f"hotfix/{demand.key}-{slug}", True
+            return f"hotfix/{safe_key}-{slug}", True
         if issue_type in ("bug", "bugfix", "defect"):
-            return f"bugfix/{demand.key}-{slug}", False
-        return f"feature/{demand.key}-{slug}", False
+            return f"bugfix/{safe_key}-{slug}", False
+        return f"feature/{safe_key}-{slug}", False
 
     def prepare_demand_branch(self, demand: Demand, approver: Approver) -> GitBranchInfo:
         """Resolve a estratégia, posiciona o repositório na branch da demanda e retorna `GitBranchInfo`."""
@@ -320,10 +322,12 @@ class GitFlowManager:
     @staticmethod
     def compute_task_branch_name(demand_key: str, task_id: str) -> str:
         """Retorna o nome da branch isolada da tarefa baseada na demanda (ex.: task/CLI-28/t1)."""
-        return f"task/{demand_key}/{slugify_branch_part(task_id, max_len=30)}"
+        safe_key = validate_demand_key(demand_key)
+        return f"task/{safe_key}/{slugify_branch_part(task_id, max_len=30)}"
 
     def worktree_path_for(self, demand_key: str, task_id: str) -> Path:
-        return self.repo / ".squad" / "worktrees" / demand_key / slugify_branch_part(task_id, max_len=30)
+        safe_key = validate_demand_key(demand_key)
+        return self.repo / ".squad" / "worktrees" / safe_key / slugify_branch_part(task_id, max_len=30)
 
     def _remove_worktree_unlocked(self, wt_path: Path) -> None:
         if wt_path.exists():
@@ -408,7 +412,8 @@ class GitFlowManager:
 
     def cleanup_demand_worktrees(self, demand_key: str, delete_branches: bool = True) -> None:
         """Remove todas as worktrees e branches temporárias `task/<demand_key>/*`."""
-        wt_root = self.repo / ".squad" / "worktrees" / demand_key
+        safe_key = validate_demand_key(demand_key)
+        wt_root = self.repo / ".squad" / "worktrees" / safe_key
         with self._lock:
             if wt_root.exists():
                 for child in list(wt_root.iterdir()):
@@ -492,8 +497,8 @@ class GitFlowManager:
 
     @staticmethod
     def build_compare_pr_url(remote_url: str, base_branch: str, head_branch: str, repo_name: str = "repo") -> str:
-        """Constrói a URL de abertura de Pull Request (GitHub, GitLab, Bitbucket, Azure DevOps) a partir do remote."""
-        clean = remote_url.strip()
+        """Constrói a URL de abertura de Pull Request (GitHub, GitLab, Bitbucket, Azure DevOps) sem expor credenciais."""
+        clean = sanitize_remote_url(remote_url.strip())
         if clean.endswith(".git"):
             clean = clean[:-4]
 

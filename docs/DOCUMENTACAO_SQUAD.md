@@ -579,6 +579,24 @@ Implementado em [`routing.py`](../src/squad/core/routing.py) e [`cache.py`](../s
 
 ---
 
+### 11.10 Segurança de Execução, Segredos e Sandbox (`src/squad/core/security.py`)
+
+Controles determinísticos (`0` tokens) ativos por padrão em todo o pipeline:
+
+- **Política de Arquivos (`validate_file_access`):**
+  - **Denylist inviolável:** bloqueia qualquer criação/edição/remoção em `.git/`, `.squad/`, `.github/`, `.gitlab/`, `.mvn/`, `mvnw*`, `gradlew*`, `Dockerfile*`, `docker-compose*`, `.env*`, `*.key`, `*.pem`, `*.p12`, `*.jks` e bloqueia escrita através de *symlinks*.
+  - **Proteção de Build/Configuração:** `pom.xml`, `build.gradle*` e `src/main/resources/application*.{yml,yaml,properties}` são bloqueados para `DevAgent` por padrão, exigindo autorização explícita via **`--allow-build-edits`**.
+  - **Escopo estrito de QA:** `QATesterAgent` valida `Path.resolve().is_relative_to(repo / "src/test")`, impedindo *path traversal* relativo (`src/test/../../src/main/...`).
+- **Proteção contra Vazamento de Segredos (`redact_secrets` / `find_secrets`):**
+  - `DevAgent` e `QATesterAgent` bloqueiam mudanças contendo segredos *hardcoded* (AWS keys, tokens GitHub/GitLab/Telegram, chaves API, JWTs, chaves privadas, senhas literais; placeholders `${...}` continuam liberados).
+  - `indexer.py` ignora `.env*`, `application-prod*`, `application-secret*`, `application-local*`, `*.key`/`*.pem` e aplica *redaction* em configs/docs antes de persistir no `.squad/index.db` (`chmod 0o600`).
+  - `curator.py` aplica *redaction* antes de gravar em `KNOWLEDGE_BASE.md`; `BuildRunner` aplica *redaction* na saída do Maven; `gitflow.py` remove `user:pass@` de `remote_url` ao montar `pr_url`; `remote.py` mascara `bot_token` em erros de rede e suporta `allowed_user_ids` (`SQUAD_TELEGRAM_ALLOWED_USER_IDS`).
+- **Isolamento do Subprocesso Maven (`BuildRunner`):**
+  - Executa `mvn -B test` com **allowlist mínima de variáveis de ambiente** (remove `AWS_*`, `GITHUB_TOKEN`, `SQUAD_TELEGRAM_*`, `OPENAI_API_KEY`, etc. do ambiente filho) e validação estrita de `-Dtest=...` e `demand.key`.
+  - Suporta **`--sandbox-docker <imagem>`** (ex.: `--sandbox-docker maven:3.9-eclipse-temurin-21`) para rodar `mvn` em container efêmero com `--network none --cap-drop ALL --security-opt no-new-privileges`.
+
+---
+
 ## 12. Biblioteca de Skills (`skills/`), Regras e Extensibilidade
 
 ### 12.1 Skills Incluídas na Biblioteca (16 Skills)
@@ -644,14 +662,15 @@ Dentro do repositório alvo da API:
 | **`SQUAD_WORKSPACE_FILE`** | [`workspace.py`](../src/squad/rag/workspace.py#L42) | Sobrescreve o caminho de `.squad/workspace.json` (útil para isolar catálogos por cliente/time ou em testes). |
 | **`SQUAD_SKILLS_DIR`** | [`config.py`](../src/squad/core/config.py#L25) | Sobrescreve o diretório padrão da biblioteca `skills/`. |
 | **`SQUAD_TELEGRAM_BOT_TOKEN`** | [`remote.py`](../src/squad/core/remote.py#L58) | Token do bot gerado no `@BotFather` (tem precedência sobre `~/.squad/telegram.yaml`). |
-| **`SQUAD_TELEGRAM_CHAT_ID`** | [`remote.py`](../src/squad/core/remote.py#L59) | Chat ID único autorizado a consultar e aprovar gates pelo Telegram. |
-| **`SQUAD_TELEGRAM_ENABLED`** | [`remote.py`](../src/squad/core/remote.py#L60) | Habilita (`1`/`true`) ou desabilita (`0`/`false`) o canal Telegram sem alterar o YAML. |
-| **`SQUAD_TELEGRAM_CONFIG`** | [`remote.py`](../src/squad/core/remote.py#L41) | Sobrescreve o caminho padrão `~/.squad/telegram.yaml`. |
+| **`SQUAD_TELEGRAM_CHAT_ID`** | [`remote.py`](../src/squad/core/remote.py#L60) | Chat ID único autorizado a consultar e aprovar gates pelo Telegram. |
+| **`SQUAD_TELEGRAM_ALLOWED_USER_IDS`** | [`remote.py`](../src/squad/core/remote.py#L61) | Lista opcional separada por vírgula de `from.id` autorizados (essencial ao usar Telegram em grupos). |
+| **`SQUAD_TELEGRAM_ENABLED`** | [`remote.py`](../src/squad/core/remote.py#L62) | Habilita (`1`/`true`) ou desabilita (`0`/`false`) o canal Telegram sem alterar o YAML. |
+| **`SQUAD_TELEGRAM_CONFIG`** | [`remote.py`](../src/squad/core/remote.py#L42) | Sobrescreve o caminho padrão `~/.squad/telegram.yaml`. |
 | **`PYTHONUTF8`** | Python runtime (Windows) | Recomendado `PYTHONUTF8=1` no Windows para evitar erros `cp1252` com saída do Maven/console. |
 
 ### 13.3 Suíte de Testes Automatizados
 
-O projeto conta com **22 arquivos de teste (`138` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry e cache local SQLite (`LLMCache`):
+O projeto conta com **23 arquivos de teste (`168` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry, cache local SQLite (`LLMCache`) e testes adversariais de segurança (Fases S1 + S2):
 
 ```bash
 # Linux / macOS

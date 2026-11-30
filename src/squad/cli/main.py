@@ -392,12 +392,15 @@ def run_dev(
     cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` após cada tarefa"),
     targeted_tests: bool = typer.Option(True, "--targeted-tests/--full-tests", help="Executar testes Maven direcionados (-Dtest=...) por tarefa e suíte completa ao final"),
+    allow_build_edits: bool = typer.Option(False, "--allow-build-edits", help="Autorizar explicitamente alterações em pom.xml/build.gradle/application*.yml pelos Devs"),
+    sandbox_docker: str | None = typer.Option(None, "--sandbox-docker", help="Imagem Docker opcional para isolar `mvn test` sem rede (ex.: maven:3.9-eclipse-temurin-21)"),
     dashboard: bool = typer.Option(True, "--dashboard/--no-dashboard", help="Exibir dashboard ao vivo no terminal"),
     telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
     remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
 ) -> None:
     """Executa os agentes Engenheiros de Software (Devs) para as tarefas do TechDesign."""
     from squad.core.events import DEV_ONLY_WEIGHTS, ProgressTracker
+    from squad.core.sandbox import BuildRunner
     from squad.models import RefinedStory, TechDesign
     from squad.workflow.development import run_development
 
@@ -406,6 +409,7 @@ def run_dev(
     story = RefinedStory.model_validate_json((base / "01_refined_story.json").read_text(encoding="utf-8"))
     design = TechDesign.model_validate_json((base / "02_tech_design.json").read_text(encoding="utf-8"))
     llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
+    builder = BuildRunner(docker_image=sandbox_docker) if sandbox_docker else None
     tracker = ProgressTracker(
         demand_key=demand_key,
         demand_title=story.summary,
@@ -427,8 +431,10 @@ def run_dev(
             target_repo,
             llm,
             approver,
+            builder=builder,
             run_build=not no_build,
             targeted_tests=targeted_tests,
+            allow_build_edits=allow_build_edits,
             task_id=task_id,
             tracker=tracker,
         ),
@@ -642,6 +648,8 @@ def run_workflow_cmd(
     no_resume: bool = typer.Option(False, "--no-resume", help="Reexecutar desde o zero mesmo se houver checkpoint"),
     no_build: bool = typer.Option(False, "--no-build", help="Não executar `mvn test` nos agentes Dev e QA"),
     targeted_tests: bool = typer.Option(True, "--targeted-tests/--full-tests", help="Executar testes Maven direcionados (-Dtest=...) por tarefa Dev e suíte completa no fim das ondas"),
+    allow_build_edits: bool = typer.Option(False, "--allow-build-edits", help="Autorizar explicitamente alterações em pom.xml/build.gradle/application*.yml pelos Devs"),
+    sandbox_docker: str | None = typer.Option(None, "--sandbox-docker", help="Imagem Docker opcional para isolar `mvn test` sem rede (ex.: maven:3.9-eclipse-temurin-21)"),
     review_po: bool = typer.Option(False, "--review-po/--no-review-po", help="Solicitar revisão humana do relatório do PO antes do Tech Lead"),
     skip_po: bool = typer.Option(False, "--skip-po", help="Pular o agente PO e converter critérios humanos diretamente em história (0 tokens)"),
     parse_text: bool = typer.Option(False, "--parse-text", help="Normalizar arquivo .txt/.md livre via LLM caso falte estrutura explícita"),
@@ -656,10 +664,12 @@ def run_workflow_cmd(
 ) -> None:
     """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → Tech Lead Review → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
     from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
+    from squad.core.sandbox import BuildRunner
     from squad.workflow.orchestrator import run_squad_workflow
     from squad.workflow.report import format_terminal_summary
 
     llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
+    builder = BuildRunner(docker_image=sandbox_docker) if sandbox_docker else None
     demand = _load_demand_with_warnings(demand_file, llm=llm, parse_text=parse_text, quiet_warnings=json_output)
     demand, tl_mode, tl_override = _prepare_human_inputs(demand, tech_spec, tech_lead_mode, tech_design)
     repos = _resolve_repos_for_demand(demand, repo)
@@ -686,6 +696,7 @@ def run_workflow_cmd(
                 target_repo,
                 llm,
                 approver,
+                builder=builder,
                 run_build=not no_build,
                 resume=not no_resume,
                 review_po_output=review_po,
@@ -695,6 +706,7 @@ def run_workflow_cmd(
                 tech_lead_mode=tl_mode,  # type: ignore[arg-type]
                 tech_design_override=tl_override,
                 targeted_tests=targeted_tests,
+                allow_build_edits=allow_build_edits,
             ),
         )
         if json_output:

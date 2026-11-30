@@ -16,10 +16,11 @@ import urllib.error
 import urllib.request
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from squad.core.approval import ApprovalResult, Approver, Decision, Presentation
 from squad.core.events import ProgressTracker, SquadLiveState
+from squad.core.security import redact_secrets, restrict_file_permissions
 from squad.models import HumanImpedimentReport
 
 TELEGRAM_API_BASE = "https://api.telegram.org"
@@ -33,6 +34,7 @@ class TelegramConfig(BaseModel):
     enabled: bool = False
     bot_token: str = ""
     chat_id: str = ""
+    allowed_user_ids: list[str] = Field(default_factory=list)
     min_edit_interval_seconds: float = 3.0
     poll_timeout_seconds: int = 20
     request_timeout_seconds: float = 5.0
@@ -57,12 +59,15 @@ def load_telegram_config(cfg_path: Path | None = None) -> TelegramConfig:
     cfg = TelegramConfig.model_validate(data) if data else TelegramConfig()
     env_tok = os.environ.get("SQUAD_TELEGRAM_BOT_TOKEN", "").strip()
     env_chat = os.environ.get("SQUAD_TELEGRAM_CHAT_ID", "").strip()
+    env_users = os.environ.get("SQUAD_TELEGRAM_ALLOWED_USER_IDS", "").strip()
     env_enabled = os.environ.get("SQUAD_TELEGRAM_ENABLED", "").strip().lower()
     updates: dict[str, Any] = {}
     if env_tok:
         updates["bot_token"] = env_tok
     if env_chat:
         updates["chat_id"] = env_chat
+    if env_users:
+        updates["allowed_user_ids"] = [u.strip() for u in env_users.split(",") if u.strip()]
     if env_enabled in ("1", "true", "sim", "yes", "on"):
         updates["enabled"] = True
     elif env_enabled in ("0", "false", "nao", "não", "no", "off"):
@@ -73,12 +78,10 @@ def load_telegram_config(cfg_path: Path | None = None) -> TelegramConfig:
 def save_telegram_config(cfg: TelegramConfig, cfg_path: Path | None = None) -> Path:
     path = cfg_path or telegram_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    restrict_file_permissions(path.parent, is_dir=True)
     payload = yaml.safe_dump(cfg.model_dump(), sort_keys=False, allow_unicode=True)
     path.write_text(payload, encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    restrict_file_permissions(path, is_dir=False)
     return path
 
 
@@ -112,17 +115,19 @@ class UrllibTelegramTransport:
             with urllib.request.urlopen(req, timeout=timeout, context=self._ssl_ctx) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
+            detail = redact_secrets(exc.read().decode("utf-8", errors="replace")[:300], extra_secrets=(bot_token,))
             raise RemoteChannelError(f"Telegram HTTP {exc.code} em {method}: {detail}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise RemoteChannelError(f"Falha de rede no Telegram ({method}): {exc}") from exc
+            safe_exc = redact_secrets(str(exc), extra_secrets=(bot_token,))
+            raise RemoteChannelError(f"Falha de rede no Telegram ({method}): {safe_exc}") from exc
 
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise RemoteChannelError(f"Resposta JSON inválida do Telegram ({method})") from exc
         if not parsed.get("ok"):
-            raise RemoteChannelError(f"Erro Telegram ({method}): {parsed.get('description', parsed)}")
+            desc = redact_secrets(str(parsed.get("description", parsed)), extra_secrets=(bot_token,))
+            raise RemoteChannelError(f"Erro Telegram ({method}): {desc}")
         return parsed.get("result")
 
 
@@ -458,12 +463,19 @@ class TelegramBridge:
                     break
                 backoff = min(15.0, backoff * 2)
 
+    def _is_authorized_sender(self, sender_obj: dict[str, Any] | None) -> bool:
+        allowed = [str(u).strip() for u in (self.cfg.allowed_user_ids or []) if str(u).strip()]
+        if not allowed:
+            return True
+        uid = str((sender_obj or {}).get("id", "")).strip()
+        return bool(uid and uid in allowed)
+
     def _handle_update(self, upd: dict[str, Any]) -> None:
         if "callback_query" in upd and isinstance(upd["callback_query"], dict):
             cq = upd["callback_query"]
             msg = cq.get("message") or {}
             sender_chat = str((msg.get("chat") or {}).get("id", ""))
-            if sender_chat != self.chat_id:
+            if sender_chat != self.chat_id or not self._is_authorized_sender(cq.get("from")):
                 return
             self._handle_callback(str(cq.get("id", "")), str(cq.get("data", "")))
             return
@@ -472,9 +484,9 @@ class TelegramBridge:
         if not isinstance(msg, dict):
             return
         sender_chat = str((msg.get("chat") or {}).get("id", ""))
-        if sender_chat != self.chat_id:
+        if sender_chat != self.chat_id or not self._is_authorized_sender(msg.get("from")):
             return
-        text = str(msg.get("text") or "").strip()
+        text = str(msg.get("text") or "").strip()[:2000]
         if text:
             self._handle_text_command(text)
 

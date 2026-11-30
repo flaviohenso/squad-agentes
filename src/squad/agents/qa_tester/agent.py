@@ -9,6 +9,7 @@ from squad.core.agent import BaseAgent, Usage
 from squad.core.approval import Approver
 from squad.core.llm import LLMError, LLMProvider, extract_json
 from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
+from squad.core.security import SecurityViolationError, find_secrets, validate_file_access
 from squad.models import QAReport, QATestInput
 from squad.rag.indexer import db_path_for, index_repo, iter_files
 from squad.rag.repomap import build_profile
@@ -126,7 +127,12 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
             if not out.additional_test_changes or not self.run_build:
                 return out, []
 
-            bad_paths = [c.path for c in out.additional_test_changes if not c.path.startswith("src/test/")]
+            bad_paths: list[str] = []
+            for c in out.additional_test_changes:
+                try:
+                    validate_file_access(self.repo, c.path, scope="qa_test")
+                except SecurityViolationError:
+                    bad_paths.append(c.path)
             if bad_paths:
                 err_msg = f"QA só pode criar/alterar arquivos em src/test/: {bad_paths}"
                 errors = [err_msg]
@@ -137,8 +143,15 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
             self._emit_progress(status="running", phase="Executando testes adicionais do QA (mvn test)", percent=85)
             paths = [c.path for c in out.additional_test_changes]
             try:
-                snap = snapshot_files(self.repo, paths)
-                materialized = apply_changes_materialized(self.repo, out.additional_test_changes)
+                for c in out.additional_test_changes:
+                    payload_parts = [c.content, c.patch, *(ed.replace for ed in c.edits)]
+                    leaked = find_secrets("\n".join(p for p in payload_parts if p))
+                    if leaked:
+                        raise SecurityViolationError(
+                            f"Possível segredo/credencial hardcoded bloqueado em '{c.path}': {', '.join(leaked)}."
+                        )
+                snap = snapshot_files(self.repo, paths, scope="qa_test")
+                materialized = apply_changes_materialized(self.repo, out.additional_test_changes, scope="qa_test")
                 out = out.model_copy(update={"additional_test_changes": materialized})
             except ValueError as e:
                 err_msg = str(e)

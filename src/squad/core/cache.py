@@ -9,6 +9,7 @@ import threading
 import time
 from typing import Any
 
+from squad.core.security import restrict_file_permissions
 from squad.rag.indexer import db_path_for
 from squad.rag.store import Store
 
@@ -86,6 +87,7 @@ class LLMCache:
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        restrict_file_permissions(self.db_path.parent, is_dir=True)
         conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
         return conn
@@ -98,6 +100,7 @@ class LLMCache:
                 conn.commit()
             finally:
                 conn.close()
+            restrict_file_permissions(self.db_path, is_dir=False)
 
     @staticmethod
     def make_key(

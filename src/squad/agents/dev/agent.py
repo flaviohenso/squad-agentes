@@ -13,6 +13,7 @@ from squad.core.approval import Approver
 from squad.core.gitflow import GitFlowManager, format_conventional_commit
 from squad.core.llm import LLMError, LLMProvider, extract_json
 from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
+from squad.core.security import SecurityViolationError, find_secrets
 from squad.models import DevInput, DevOutput, DevTask, FileChange
 from squad.rag.indexer import db_path_for, index_repo
 from squad.rag.java_parser import parse_java
@@ -104,6 +105,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         builder: BuildRunner | None = None,
         run_build: bool = True,
         targeted_tests: bool = False,
+        allow_build_edits: bool = False,
         context_chars: int = 40000,
         gitflow: GitFlowManager | None = None,
         workdir: str | Path | None = None,
@@ -113,6 +115,7 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
     ):
         super().__init__(llm, approver, **kw)
         self.meta_repo = Path(repo).resolve()
+        self.allow_build_edits = allow_build_edits
         self.repo = Path(workdir).resolve() if workdir is not None else self.meta_repo
         self.builder = builder or BuildRunner()
         self.run_build = run_build
@@ -272,8 +275,21 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
             paths = [ch.path for ch in out.changes]
             try:
                 self._emit_progress(status="running", phase=f"Aplicando {len(paths)} arquivo(s)", percent=68)
-                snap = snapshot_files(self.repo, paths)
-                materialized = apply_changes_materialized(self.repo, out.changes)
+                for ch in out.changes:
+                    payload_parts = [ch.content, ch.patch, *(ed.replace for ed in ch.edits)]
+                    leaked = find_secrets("\n".join(p for p in payload_parts if p))
+                    if leaked:
+                        raise SecurityViolationError(
+                            f"Possível segredo/credencial hardcoded bloqueado em '{ch.path}': {', '.join(leaked)}. "
+                            "Use variáveis de ambiente ou placeholders `${...}`."
+                        )
+                snap = snapshot_files(self.repo, paths, scope="dev", allow_build_edits=self.allow_build_edits)
+                materialized = apply_changes_materialized(
+                    self.repo,
+                    out.changes,
+                    scope="dev",
+                    allow_build_edits=self.allow_build_edits,
+                )
                 out = out.model_copy(update={"changes": materialized})
             except ValueError as e:
                 err_msg = str(e)

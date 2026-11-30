@@ -111,11 +111,15 @@ def load_models_config(cfg_path: Path | None = None) -> ModelsConfig:
 
 
 def save_default_models_config(cfg_path: Path | None = None, *, overwrite: bool = False) -> Path:
+    from squad.core.security import restrict_file_permissions
+
     path = cfg_path or models_config_path()
     if path.exists() and not overwrite:
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
+    restrict_file_permissions(path.parent, is_dir=True)
     path.write_text(DEFAULT_MODELS_YAML_TEMPLATE, encoding="utf-8")
+    restrict_file_permissions(path, is_dir=False)
     return path
 
 

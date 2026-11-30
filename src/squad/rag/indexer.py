@@ -7,6 +7,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from squad.core.security import is_sensitive_config_file, redact_secrets, restrict_file_permissions
+
 from .java_parser import TypeDecl, parse_java
 from .store import Store
 
@@ -44,6 +46,8 @@ def db_path_for(repo: Path) -> Path:
 
 
 def classify(rel: str) -> str | None:
+    if is_sensitive_config_file(rel):
+        return None
     name = rel.rsplit("/", 1)[-1]
     if name.endswith(".java"):
         return "java"
@@ -144,7 +148,8 @@ def index_repo(repo_path: str | Path, db_path: str | Path | None = None) -> Inde
                 if kind == "java":
                     _index_java(store, rel, text, "src/test/" in rel)
                 else:
-                    store.add_chunk(rel.rsplit("/", 1)[-1], text[:MAX_CHUNK_CHARS], rel, rel, kind, 1, text.count("\n") + 1)
+                    safe_text = redact_secrets(text)
+                    store.add_chunk(rel.rsplit("/", 1)[-1], safe_text[:MAX_CHUNK_CHARS], rel, rel, kind, 1, safe_text.count("\n") + 1)
                 store.add_file(rel, digest, kind)
             for rel in set(known) - seen:
                 store.delete_file(rel)
@@ -152,4 +157,5 @@ def index_repo(repo_path: str | Path, db_path: str | Path | None = None) -> Inde
             store.commit()
         finally:
             store.close()
+        restrict_file_permissions(target_db, is_dir=False)
     return stats

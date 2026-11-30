@@ -10,6 +10,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from squad.core.security import redact_secrets
 from squad.models import DevOutput, POAcceptance, QAReport, RefinedStory, TechDesign
 from squad.rag.indexer import db_path_for, index_repo
 from squad.rag.store import Store
@@ -105,7 +106,7 @@ def _append_to_kb(repo: Path, rec: LearnedRecord, release_notes: str) -> Path:
     if rec.golden_snippet:
         block.append(f"```java\n{rec.golden_snippet.strip()}\n```")
 
-    block_text = "\n".join(block) + "\n\n"
+    block_text = redact_secrets("\n".join(block) + "\n\n")
     if marker in existing:
         before, rest = existing.split(marker, 1)
         next_idx = rest.find("\n## Demanda ")
