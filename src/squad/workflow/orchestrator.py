@@ -24,7 +24,7 @@ from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS,
 from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner
-from squad.core.security import validate_demand_key
+from squad.core.security import record_security_event, validate_demand_key
 from squad.models import (
     BugReport,
     Demand,
@@ -229,6 +229,19 @@ def run_squad_workflow(
 
     wf = SquadWorkflowResult(demand_key=demand.key, status="done")
     wf.artifacts.append(_save(out, "00_demand.json", demand))
+    record_security_event(
+        repo,
+        demand.key,
+        event_type="workflow_start",
+        actor="orchestrator",
+        status="info",
+        details={
+            "allow_build_edits": allow_build_edits,
+            "sandbox_docker": getattr(builder, "docker_image", None) or "",
+            "skip_po": skip_po,
+            "tech_lead_mode": tech_lead_mode,
+        },
+    )
     gf = gitflow or GitFlowManager(repo)
     weights = REVIEW_WORKFLOW_WEIGHTS if enable_tech_review else DEFAULT_WORKFLOW_WEIGHTS
     active_tracker = tracker or ProgressTracker(
@@ -1266,6 +1279,14 @@ def run_squad_workflow(
     wf.pr_url = pr_url
     if str(pr_file) not in wf.artifacts:
         wf.artifacts.append(str(pr_file))
+    record_security_event(
+        repo,
+        demand.key,
+        event_type="pr_created",
+        actor="orchestrator",
+        status="allowed",
+        details={"branch": branch_info.branch_name, "base": branch_info.base_branch, "pr_url": pr_url},
+    )
 
     # 7. Aprendizado contínuo do RAG (L2 / L4 / L5)
     t0 = time.perf_counter()

@@ -752,6 +752,39 @@ def generate_delivery_report(
             "",
         ]
 
+    # 9. Segurança & Conformidade (Trilha de Auditoria)
+    from squad.core.security import audit_log_path, read_security_audit
+
+    audit_events = read_security_audit(repo, wf.demand_key)
+    if audit_events:
+        sec_blocks = [ev for ev in audit_events if ev.get("status") == "blocked"]
+        sec_warns = [ev for ev in audit_events if ev.get("status") == "warning"]
+        sec_commits = [ev for ev in audit_events if ev.get("event_type") == "dev_commit"]
+        audit_file = audit_log_path(repo, wf.demand_key)
+        md += [
+            "## 9. Segurança & Conformidade (Trilha de Auditoria)",
+            "",
+            f"- **Eventos registrados:** `{len(audit_events)}` | **Bloqueios de Segurança:** `{len(sec_blocks)}` | "
+            f"**Alertas SAST/Policy:** `{len(sec_warns)}` | **Commits Auditados:** `{len(sec_commits)}`",
+            f"- **Log append-only:** [`security_audit.jsonl`](file:///{audit_file})",
+            "",
+        ]
+        highlights = sec_blocks + sec_warns
+        if highlights:
+            md += [
+                "| Horário (UTC) | Status | Evento | Agente | Detalhes |",
+                "| :--- | :---: | :--- | :--- | :--- |",
+            ]
+            for ev in highlights[:15]:
+                st_lbl = "🛑 BLOCKED" if ev.get("status") == "blocked" else "⚠️ WARNING"
+                det = ev.get("details") or {}
+                msg = str(det.get("reason") or det.get("message") or det)[:180].replace("\n", " ")
+                md.append(
+                    f"| `{ev.get('timestamp', '')}` | {st_lbl} | `{ev.get('event_type', '')}` | "
+                    f"`{ev.get('actor', '')}` | {msg} |"
+                )
+            md.append("")
+
     report_path = out / "RELATORIO_ENTREGA.md"
     report_path.write_text("\n".join(md), encoding="utf-8")
     return report_path

@@ -21,10 +21,11 @@ Sistema multi-agente de engenharia de software em Python (`>= 3.11`) que simula 
   - **Cache Persistente em 3 Níveis:** ordenação estática→dinâmica para *Automatic Prefix Caching*, sessões persistentes de retry com delta (`--conversation`/`--resume`) com fallback stateless, e cache local SQLite (`~/.squad/llm_cache.db`, `--cache/--no-cache`, `squad cache stats|clear`) invalidado automaticamente pelo fingerprint do repositório.
 - **RAG Local Determinístico (`tree-sitter-java` + SQLite FTS5 BM25) & Roteamento Multi-Repo (`squad workspace`):**
   - Indexa AST Java, grafo de impacto transitivo e endpoints REST com `0` tokens, identificando automaticamente quais APIs do catálogo são afetadas sem precisar informar `--repo`.
-- **Segurança Determinística de Execução, Segredos e Sandbox (`security.py`):**
+- **Segurança Determinística de Execução, SAST Pré-Commit, Anti-Injection e Auditoria (`security.py`):**
   - Bloqueio inviolável de escrita em `.git/`, `.squad/`, `.github/`, `mvnw*`, `.mvn/`, `.env*`, `Dockerfile*`, `*.key/*.pem` e proteção explícita para `pom.xml`/`application*.yml` (exigindo `--allow-build-edits`).
-  - Fechamento de path traversal/symlinks (inclusive no `QATesterAgent` em `src/test/`), sanitização de `demand.key`/`-Dtest=` e remoção automática de credenciais em URLs de PR.
-  - Redaction determinístico de segredos (AWS, GitHub/GitLab, JWT, Private Keys, Telegram, senhas YAML/JDBC) no RAG (`index.db`), `KNOWLEDGE_BASE.md`, saída do Maven e pré-commit; permissões `0700`/`0600`; **allowlist de variáveis de ambiente** no `BuildRunner` e isolamento opcional `--sandbox-docker <imagem>` (`--network none`).
+  - Fechamento de path traversal/symlinks (inclusive no `QATesterAgent` em `src/test/`), sanitização de `demand.key`/`-Dtest=`, limite de `2 MB` no intake e remoção automática de credenciais em URLs de PR.
+  - **SAST determinístico pré-commit (0 tokens):** bloqueia antes do `mvn test` padrões de RCE (`Runtime.exec`, `ProcessBuilder`, `ScriptEngineManager`), desserialização insegura (`ObjectInputStream`), SSL trust-all e SQL concatenado, além de alertar sobre CORS `*`, CSRF e novas dependências no `pom.xml`.
+  - **Anti-Prompt Injection & Segredos:** isolamento de dados externos com tags `<untrusted_data_<hash>>` + escape de tags de controle, redaction de segredos (RAG, `KNOWLEDGE_BASE.md`, Maven, pré-commit), permissões `0700`/`0600`, allowlist de `env` no `BuildRunner`, `--sandbox-docker <imagem>` opcional e trilha append-only **`security_audit.jsonl`** exibida no `RELATORIO_ENTREGA.md`.
 - **Relatório Completo de Entrega (`RELATORIO_ENTREGA.md`):**
   - Resumo executivo, diff **Antes vs. Depois**, diagramas Mermaid, gráficos `xychart-beta`, métricas de tokens/tempo e diagnóstico acionável de retomada.
 
@@ -44,7 +45,7 @@ Sistema multi-agente de engenharia de software em Python (`>= 3.11`) que simula 
 # 1. Sincronizar ambiente Python via uv
 uv sync
 
-# 2. Rodar a suíte de testes automatizados (168 testes)
+# 2. Rodar a suíte de testes automatizados (182 testes)
 uv run pytest -q
 
 # 3. Registrar ou escanear seus repositórios de APIs Java (fora da pasta Agentes)

@@ -1,0 +1,35 @@
+Chave: CLI-32
+Título: Consulta exata de cliente por e-mail e resumo estatístico de cadastros
+Tipo: Story
+Prioridade: High
+Relator: Carla Oliveira (Atendimento & Operações)
+Labels: clientes, api, clientes-api
+Componentes: clientes-api
+
+Descrição:
+Como consumidor da API de clientes (clientes-api) — como portal de atendimento e painel operacional —, preciso de dois endpoints leves de leitura no ClienteController através do ClienteService e ClienteRepository:
+1. GET /api/v1/clientes/por-email?email=<endereco> para localizar diretamente o cadastro completo de um cliente pelo e-mail exato (case-insensitive), sem precisar paginar toda a base em GET /api/v1/clientes.
+2. GET /api/v1/clientes/resumo para obter em uma única chamada os totais consolidados de clientes cadastrados (total geral, ativos e inativos) sem fazer múltiplas chamadas separadas.
+
+Regras de negócio:
+- GET /api/v1/clientes/por-email exige query param obrigatório `email` não vazio e com formato de e-mail válido; se ausente, em branco ou com formato inválido, retornar HTTP 400 Bad Request em ProblemDetail.
+- Aplicar `trim()` no parâmetro `email` antes de consultar `ClienteRepository.findByEmailIgnoreCase(String email)`.
+- Se nenhum cliente for encontrado para o e-mail informado, lançar `ClienteNaoEncontradoException` retornando HTTP 404 Not Found em ProblemDetail (sem expor o e-mail completo em logs de erro/PII).
+- Se encontrado (independentemente de `ativo=true` ou `ativo=false`), retornar HTTP 200 OK com `ClienteResponse`.
+- GET /api/v1/clientes/resumo deve retornar HTTP 200 OK com novo record DTO `ClienteResumoResponse(long total, long ativos, long inativos)`, garantindo que `total == ativos + inativos` (retornando `{0, 0, 0}` quando a base estiver vazia).
+- Ambos os métodos no `ClienteService` devem operar em transação somente leitura (`@Transactional(readOnly = true)`).
+
+Critérios de aceite:
+- AC-1: Dado um cliente cadastrado com e-mail "maria@empresa.com", Quando chamar GET /api/v1/clientes/por-email?email=%20MARIA@EMPRESA.COM%20, Então retorna HTTP 200 OK com o ClienteResponse correspondente (incluindo clientes inativos).
+- AC-2: Dado um e-mail não cadastrado, Quando chamar GET /api/v1/clientes/por-email?email=naoexiste@empresa.com, Então retorna HTTP 404 Not Found no formato ProblemDetail.
+- AC-3: Dado query param `email` ausente, vazio ou com formato inválido (ex.: "invalido"), Quando chamar GET /api/v1/clientes/por-email, Então retorna HTTP 400 Bad Request no formato ProblemDetail.
+- AC-4: Dado clientes ativos e inativos cadastrados na base, Quando chamar GET /api/v1/clientes/resumo, Então retorna HTTP 200 OK com ClienteResumoResponse contendo total, ativos e inativos corretos (total = ativos + inativos).
+- AC-5: Dado base sem clientes cadastrados, Quando chamar GET /api/v1/clientes/resumo, Então retorna HTTP 200 OK com {"total": 0, "ativos": 0, "inativos": 0}.
+
+Fora de escopo:
+- Não alterar schema de banco/Flyway nem modificar o comportamento dos endpoints CRUD existentes (`/api/v1/clientes`, `/api/v1/clientes/{id}`).
+- Não implementar autenticação adicional ou rate limit nesta demanda (risco de consulta por e-mail aceito conscientemente para consumidores internos).
+
+Requisitos não funcionais:
+- Manter o padrão aberto atual da API, respostas de erro em ProblemDetail (RFC 9457) e transações `@Transactional(readOnly = true)` nos métodos de consulta.
+- Não registrar PII (como endereços de e-mail completos) em logs de erro ou exceções.

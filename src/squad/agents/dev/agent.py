@@ -13,7 +13,13 @@ from squad.core.approval import Approver
 from squad.core.gitflow import GitFlowManager, format_conventional_commit
 from squad.core.llm import LLMError, LLMProvider, extract_json
 from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
-from squad.core.security import SecurityViolationError, find_secrets
+from squad.core.security import (
+    SecurityViolationError,
+    compute_changes_sha256,
+    find_secrets,
+    record_security_event,
+    scan_changes_sast,
+)
 from squad.models import DevInput, DevOutput, DevTask, FileChange
 from squad.rag.indexer import db_path_for, index_repo
 from squad.rag.java_parser import parse_java
@@ -283,6 +289,21 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                             f"Possível segredo/credencial hardcoded bloqueado em '{ch.path}': {', '.join(leaked)}. "
                             "Use variáveis de ambiente ou placeholders `${...}`."
                         )
+                sast_findings = scan_changes_sast(out.changes)
+                sast_blocks = [f for f in sast_findings if f.severity == "block"]
+                sast_warnings = [f for f in sast_findings if f.severity == "warning"]
+                for w in sast_warnings:
+                    record_security_event(
+                        self.meta_repo,
+                        inp_model.demand_key,
+                        event_type="sast_warning",
+                        actor=self.config.name,
+                        status="warning",
+                        details={"rule_id": w.rule_id, "file": w.file_path, "message": w.message},
+                    )
+                if sast_blocks:
+                    detail = "; ".join(f"[{b.rule_id}] {b.file_path}: {b.message}" for b in sast_blocks)
+                    raise SecurityViolationError(f"SAST determinístico bloqueou alterações inseguras: {detail}")
                 snap = snapshot_files(self.repo, paths, scope="dev", allow_build_edits=self.allow_build_edits)
                 materialized = apply_changes_materialized(
                     self.repo,
@@ -292,6 +313,15 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 )
                 out = out.model_copy(update={"changes": materialized})
             except ValueError as e:
+                if isinstance(e, SecurityViolationError):
+                    record_security_event(
+                        self.meta_repo,
+                        inp_model.demand_key,
+                        event_type="dev_security_block",
+                        actor=self.config.name,
+                        status="blocked",
+                        details={"task_id": inp_model.task.id, "reason": str(e)[:500]},
+                    )
                 err_msg = str(e)
                 if err_msg not in errors:
                     errors.append(err_msg)
@@ -342,6 +372,18 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
                 out.commit_hash = commit_hash
                 out.task_branch = current_wt_branch
                 out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
+                record_security_event(
+                    self.meta_repo,
+                    inp_model.demand_key,
+                    event_type="dev_commit",
+                    actor=self.config.name,
+                    status="allowed",
+                    details={
+                        "task_id": inp_model.task.id,
+                        "commit": commit_hash or "local",
+                        "files_sha256": compute_changes_sha256(out.changes),
+                    },
+                )
                 if self.tracker is not None:
                     self.tracker.add_event(
                         self.config.name,

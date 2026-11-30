@@ -153,15 +153,19 @@ class AntigravityProvider(LLMProvider):
 
     @staticmethod
     def build_prompt(prompt: str, system: str | None) -> str:
+        from squad.core.security import UNTRUSTED_DATA_SYSTEM_NOTICE, sanitize_prompt_delimiters
+
         no_tools = (
             "IMPORTANTE: NÃO invoque nenhuma ferramenta (PROIBIDO usar grep, view_file, find_by_name, list_dir, "
             "run_command, etc. — o diretório de execução está vazio). Todo o contexto e código-fonte já estão "
             "fornecidos neste prompt. Responda IMEDIATAMENTE apenas com o objeto JSON solicitado."
         )
-        sys_block = f"{system}\n\n{no_tools}" if system else no_tools
+        sys_parts = [p for p in (system, UNTRUSTED_DATA_SYSTEM_NOTICE, no_tools) if p]
+        sys_block = "\n\n".join(sys_parts)
+        safe_prompt = sanitize_prompt_delimiters(prompt)
         return (
             f"<instrucoes_do_sistema>\n{sys_block}\n</instrucoes_do_sistema>\n\n"
-            f"{prompt}\n\n"
+            f"{safe_prompt}\n\n"
             f"<lembrete_final>\n{no_tools}\n</lembrete_final>"
         )
 

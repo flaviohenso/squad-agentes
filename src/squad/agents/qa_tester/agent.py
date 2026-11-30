@@ -9,7 +9,13 @@ from squad.core.agent import BaseAgent, Usage
 from squad.core.approval import Approver
 from squad.core.llm import LLMError, LLMProvider, extract_json
 from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
-from squad.core.security import SecurityViolationError, find_secrets, validate_file_access
+from squad.core.security import (
+    SecurityViolationError,
+    find_secrets,
+    record_security_event,
+    scan_changes_sast,
+    validate_file_access,
+)
 from squad.models import QAReport, QATestInput
 from squad.rag.indexer import db_path_for, index_repo, iter_files
 from squad.rag.repomap import build_profile
@@ -127,6 +133,7 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
             if not out.additional_test_changes or not self.run_build:
                 return out, []
 
+            demand_key = str(getattr(data, "demand_key", "QA"))
             bad_paths: list[str] = []
             for c in out.additional_test_changes:
                 try:
@@ -135,6 +142,14 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
                     bad_paths.append(c.path)
             if bad_paths:
                 err_msg = f"QA só pode criar/alterar arquivos em src/test/: {bad_paths}"
+                record_security_event(
+                    self.repo,
+                    demand_key,
+                    event_type="qa_security_block",
+                    actor=self.config.name,
+                    status="blocked",
+                    details={"reason": err_msg},
+                )
                 errors = [err_msg]
                 delta_prompt = f"{err_msg}. Remova alterações fora de src/test/ e responda apenas JSON válido."
                 prompt = f"{base_prompt}\n\n{delta_prompt}"
@@ -150,10 +165,23 @@ class QATesterAgent(BaseAgent[QATestInput, QAReport]):
                         raise SecurityViolationError(
                             f"Possível segredo/credencial hardcoded bloqueado em '{c.path}': {', '.join(leaked)}."
                         )
+                sast_blocks = [f for f in scan_changes_sast(out.additional_test_changes) if f.severity == "block"]
+                if sast_blocks:
+                    detail = "; ".join(f"[{b.rule_id}] {b.file_path}: {b.message}" for b in sast_blocks)
+                    raise SecurityViolationError(f"SAST determinístico bloqueou teste inseguro: {detail}")
                 snap = snapshot_files(self.repo, paths, scope="qa_test")
                 materialized = apply_changes_materialized(self.repo, out.additional_test_changes, scope="qa_test")
                 out = out.model_copy(update={"additional_test_changes": materialized})
             except ValueError as e:
+                if isinstance(e, SecurityViolationError):
+                    record_security_event(
+                        self.repo,
+                        demand_key,
+                        event_type="qa_security_block",
+                        actor=self.config.name,
+                        status="blocked",
+                        details={"reason": str(e)[:500]},
+                    )
                 err_msg = str(e)
                 errors = [err_msg]
                 delta_prompt = (

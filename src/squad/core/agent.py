@@ -222,18 +222,20 @@ class BaseAgent(Generic[TIn, TOut]):
         )
 
     def build_task_prompt(self, data: TIn, feedback: str = "") -> str:
-        """Monta prompt otimizado para Automatic Prefix Caching (bloco estático primeiro, entrada dinâmica por último)."""
+        """Monta prompt otimizado para Automatic Prefix Caching com isolamento de dados não confiáveis."""
+        from squad.core.security import wrap_untrusted_data
+
         schema = json.dumps(self.OutputModel.model_json_schema(), ensure_ascii=False)
         extra = f"\n\nInstruções adicionais do aprovador: {feedback}" if feedback else ""
         ctx = self.gather_context(data)
         parts: list[str] = []
         if ctx:
-            parts.append(f"## Contexto do repositório (RAG)\n{ctx}")
+            parts.append(f"## Contexto do repositório (RAG)\n{wrap_untrusted_data('repo_rag', ctx)}")
         parts.append(
             "## Contrato de saída (JSON Schema)\n"
             f"Produza o artefato do seu papel como JSON válido conforme este JSON Schema:\n{schema}"
         )
-        parts.append(f"## Entrada\n{data.model_dump_json(indent=2)}{extra}")
+        parts.append(f"## Entrada\n{wrap_untrusted_data('agent_input', data.model_dump_json(indent=2))}{extra}")
         return "\n\n".join(parts)
 
     # ---------- etapas ----------
@@ -287,16 +289,18 @@ class BaseAgent(Generic[TIn, TOut]):
         stage: Literal["execute", "review"] = "execute",
     ) -> tuple[BaseModel | None, list[str]]:
         """Executa uma tarefa JSON tipada auxiliar reutilizando retries, prefix caching e sessão persistente."""
+        from squad.core.security import wrap_untrusted_data
+
         errors: list[str] = []
         schema = json.dumps(output_model.model_json_schema(), ensure_ascii=False)
         parts: list[str] = [f"## Tarefa\n{instruction}"]
         if extra_context:
-            parts.append(f"## Contexto do repositório (RAG)\n{extra_context}")
+            parts.append(f"## Contexto do repositório (RAG)\n{wrap_untrusted_data('aux_context', extra_context)}")
         parts.append(
             "## Contrato de saída (JSON Schema)\n"
             f"Produza a resposta como JSON válido conforme este JSON Schema:\n{schema}"
         )
-        parts.append(f"## Entrada\n{input_data.model_dump_json(indent=2)}")
+        parts.append(f"## Entrada\n{wrap_untrusted_data('aux_input', input_data.model_dump_json(indent=2))}")
         base_prompt = "\n\n".join(parts)
         prompt = base_prompt
         delta_prompt: str | None = None

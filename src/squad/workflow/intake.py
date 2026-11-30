@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from squad.core.events import ProgressTracker
 from squad.core.llm import LLMProvider, extract_json
+from squad.core.security import check_intake_file_size
 from squad.models import (
     AcceptanceCriterion,
     Demand,
@@ -299,6 +300,7 @@ def prepare_skipped_po_story(
 
 def load_human_tech_spec(path: Path) -> HumanTechSpec | str:
     """Lê arquivo de especificação técnica humana (`.json` estruturado ou `.md`/`.txt` livre)."""
+    check_intake_file_size(path)
     raw = path.read_text(encoding="utf-8").strip()
     if not raw:
         raise ValueError(f"Arquivo de especificação técnica vazio: {path}")
@@ -315,6 +317,7 @@ def load_human_tech_spec(path: Path) -> HumanTechSpec | str:
 
 def load_tech_design_file(path: Path) -> TechDesign:
     """Carrega e valida um arquivo `TechDesign` JSON pré-pronto para o modo `--tech-lead-mode skip`."""
+    check_intake_file_size(path)
     return TechDesign.model_validate_json(path.read_text(encoding="utf-8"))
 
 
@@ -332,6 +335,7 @@ def resolve_effective_tech_lead_mode(
 
 # ---------------- Ingestão Universal (.json / .xml / .txt / .md) ----------------
 def _read_text_with_fallback(path: Path) -> str:
+    check_intake_file_size(path)
     raw_bytes = path.read_bytes()
     try:
         return raw_bytes.decode("utf-8")

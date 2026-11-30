@@ -594,6 +594,14 @@ Controles determinísticos (`0` tokens) ativos por padrão em todo o pipeline:
 - **Isolamento do Subprocesso Maven (`BuildRunner`):**
   - Executa `mvn -B test` com **allowlist mínima de variáveis de ambiente** (remove `AWS_*`, `GITHUB_TOKEN`, `SQUAD_TELEGRAM_*`, `OPENAI_API_KEY`, etc. do ambiente filho) e validação estrita de `-Dtest=...` e `demand.key`.
   - Suporta **`--sandbox-docker <imagem>`** (ex.: `--sandbox-docker maven:3.9-eclipse-temurin-21`) para rodar `mvn` em container efêmero com `--network none --cap-drop ALL --security-opt no-new-privileges`.
+- **SAST Determinístico Pré-Commit (`scan_changes_sast`, 0 tokens):**
+  - Roda sobre as alterações do `DevAgent` e `QATesterAgent` **antes** do `mvn test` e do `git commit`: bloqueia `Runtime.getRuntime().exec`, `ProcessBuilder`, `ScriptEngineManager`, `ObjectInputStream`, desabilitação de TLS (`TrustAll`/`HostnameVerifier`) e concatenação SQL direta em produção; registra alertas (`warning`) para `@CrossOrigin("*")`, `.csrf(...disable())` e novas dependências/plugins em `pom.xml`/`build.gradle`.
+- **Defesa contra Prompt Injection e DoS de Intake:**
+  - Dados externos (demandas Jira, comentários, RAG e código-fonte) são envolvidos em delimitadores `<untrusted_data_<sha256>>` (determinísticos para preservar *Prefix Caching* e Cache SQLite, mas imunes a fechamento forjado) com escape de tags de controle (`</instrucoes_do_sistema>`, `<system>`, `</lembrete_final>`), inclusive antes de gravar em `KNOWLEDGE_BASE.md`.
+  - Arquivos de entrada (`.json`, `.xml`, `.txt`, `.md`, `--tech-spec`, `--tech-design`) respeitam limite máximo de `2 MB` (`MAX_INTAKE_FILE_BYTES`).
+  - *Nota operacional:* o `ClaudeCodeProvider` trafega prompts via `stdin` (sem expor código em `argv`/`ps aux`); em hosts multiusuário onde a visibilidade de `argv` for sensível, prefira `--provider claude` ou execute em container isolado.
+- **Trilha de Auditoria Imutável (`security_audit.jsonl`):**
+  - Gravada em `<repo>/.squad/demands/<KEY>/security_audit.jsonl` (`chmod 0o600`, append-only, com *redaction* automático) registrando `workflow_start`, bloqueios de segurança (`dev_security_block`, `qa_security_block`), alertas SAST (`sast_warning`), commits com SHA-256 dos arquivos alterados (`dev_commit`) e criação de PR (`pr_created`), com resumo automático na seção **9. Segurança & Conformidade** do `RELATORIO_ENTREGA.md`.
 
 ---
 
@@ -670,7 +678,7 @@ Dentro do repositório alvo da API:
 
 ### 13.3 Suíte de Testes Automatizados
 
-O projeto conta com **23 arquivos de teste (`168` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry, cache local SQLite (`LLMCache`) e testes adversariais de segurança (Fases S1 + S2):
+O projeto conta com **24 arquivos de teste (`182` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry, cache local SQLite (`LLMCache`) e testes adversariais completos de segurança (Fases S1 a S4: política de arquivos, redaction, sandbox, SAST pré-commit, anti-injection e trilha `security_audit.jsonl`):
 
 ```bash
 # Linux / macOS
