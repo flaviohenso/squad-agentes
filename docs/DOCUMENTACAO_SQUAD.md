@@ -48,8 +48,11 @@ flowchart TB
     end
 
     subgraph Core["Núcleo (squad.core)"]
-        BASE["BaseAgent (Readiness -> Apresentação -> Aprovação -> Execução)"]
-        CFG["Config & Skill Loader (always | trigger | index)"]
+        BASE["BaseAgent (Template Method: Readiness -> Aprovação -> Execução -> post_validate)"]
+        CFG["Config & Skill Loader (always | trigger | index + domain_context)"]
+        BUDGET["BudgetGuard (FinOps Circuit Breaker + Pricing Fallback)"]
+        ROUTE["ModelRouter & LLMCache (3 Tiers + SQLite Local)"]
+        SEC["Security (Anti-Injection, SAST, Redaction, Audit Trail)"]
         EVT["ProgressTracker (Barramento Thread-Safe)"]
         LLM["LLMProvider (AntigravityProvider 'agy' | ClaudeCodeProvider 'claude')"]
         SANDBOX["Sandbox & Patch Engine (TextEdit/Patch + Snapshot + mvn test + Rollback)"]
@@ -82,7 +85,7 @@ flowchart TB
     IN --> INTAKE --> PO_REF & TL
     HUMAN <--> DASH
     HUMAN <--> BASE
-    BASE --> CFG & LLM & EVT
+    BASE --> CFG & BUDGET & ROUTE & SEC & LLM & EVT
     EVT --> DASH
 
     PO_REF & TL & DEV & QAE & QAT & PO_ACC -. "herdam" .-> BASE
@@ -105,56 +108,64 @@ Agentes/
 ├── README.md                               # Visão resumida e quickstart
 ├── docs/
 │   ├── DOCUMENTACAO_SQUAD.md               # Esta documentação técnica completa
+│   ├── APRESENTACAO_SQUAD.md               # Apresentação técnica (Marp/Markdown)
+│   ├── apresentacao-squad.html             # Apresentação interativa offline (15 slides)
 │   └── GUIA_EXECUCAO_WINDOWS.md            # Guia zero-admin para Windows 10/11 + Claude Code
 ├── examples/
-│   └── demands/                            # Demandas JSON de referência (CLI-25 .. CLI-31)
+│   └── demands/                            # Demandas de referência (CLI-25 .. CLI-34)
 ├── evals/
 │   └── suite.yaml                          # Suíte de AI Evals (golden demands, budgets e checkpoints de regressão)
 ├── skills/                                 # Biblioteca compartilhada de 16 skills (SKILL.md)
 ├── src/squad/
 │   ├── models.py                           # Contratos Pydantic (Demand, HumanTechSpec, TextEdit, etc.)
 │   ├── core/
-│   │   ├── agent.py                        # BaseAgent (readiness -> apresentação -> aprovação -> retry)
+│   │   ├── agent.py                        # BaseAgent (Template Method: readiness -> aprovação -> execute -> post_validate)
 │   │   ├── approval.py                     # CLIApprover (pausa dashboard) e AutoApprover (testes)
-│   │   ├── config.py                       # Loader de agent.yaml, rules.md e skills (always/trigger/index)
+│   │   ├── budget.py                       # BudgetGuard thread-safe (FinOps Circuit Breaker) e tabela de pricing fallback
+│   │   ├── cache.py                        # LLMCache SQLite persistente invalidado por repo_fingerprint
+│   │   ├── config.py                       # Loader de agent.yaml (domain_context), rules.md e skills (always/trigger/index)
 │   │   ├── events.py                       # ProgressTracker thread-safe + persistência live_status.json
 │   │   ├── gitflow.py                      # Git Flow, Trunk-Based, worktrees, commits e abertura de PR
-│   │   ├── llm.py                          # AntigravityProvider (agy) e ClaudeCodeProvider (claude)
+│   │   ├── llm.py                          # AntigravityProvider (agy), ClaudeCodeProvider (claude) e call_llm
 │   │   ├── remote.py                       # TelegramBridge, DualApprover e formato live sem vazar código
-│   │   └── sandbox.py                      # Patch/Search-Replace atômico, snapshot/rollback e mvn test
+│   │   ├── routing.py                      # ModelRouter declarativo (fast/balanced/reasoning + eco/balanced/quality)
+│   │   ├── sandbox.py                      # Patch/Search-Replace atômico, snapshot/rollback, Docker e mvn test
+│   │   └── security.py                     # Política de arquivos, redaction, SAST pré-commit, anti-injection e audit trail
 │   ├── rag/
 │   │   ├── java_parser.py                  # Parser AST tree-sitter-java (tipos, endpoints, referências)
 │   │   ├── store.py                        # SQLite (símbolos, arestas, endpoints, chunks FTS5 BM25)
 │   │   ├── indexer.py                      # Indexador incremental por SHA-1
 │   │   ├── repomap.py                      # Gerador de Repo Map (L0) e PROJECT_PROFILE.md (L2)
 │   │   ├── context.py                      # Montagem de contexto RAG em 2 estágios dentro de orçamento
-│   │   ├── curator.py                      # Curadoria pós-entrega em KNOWLEDGE_BASE.md e FTS5 memory
+│   │   ├── curator.py                      # Curadoria pós-entrega em KNOWLEDGE_BASE.md (corte semântico por blocos) e FTS5 memory
 │   │   └── workspace.py                    # Catálogo híbrido multi-repo/monorepo e roteador 0-tokens
 │   ├── agents/                             # Definições individuais (agent.py, agent.yaml, rules.md)
 │   │   ├── po/                             # po-refiner
 │   │   ├── techlead/                       # tech-lead (design, align, validate_tech_design, review_code)
 │   │   ├── dev/                            # eng. software Java 21 / Spring Boot 4
 │   │   ├── qa_explorer/                    # exploração paralela sem viés de código
-│   │   ├── qa_tester/                      # execução/auditoria Maven e testes adicionais em src/test/
+│   │   ├── qa_tester/                      # execução/auditoria Maven (pré-build único) e testes adicionais em src/test/
 │   │   ├── po_acceptor/                    # homologação final e release notes
 │   │   └── hello/                          # agente simples de exemplo
 │   ├── workflow/
 │   │   ├── intake.py                       # Parser universal (.txt/.md/.xml/.json) + --skip-po + --tech-spec
 │   │   ├── refinement.py                   # Orquestrador parcial Demanda -> PO -> Tech Lead
-│   │   ├── development.py                  # Execução topológica de Devs em ondas e worktrees paralelas
+│   │   ├── development.py                  # Execução topológica de Devs em ondas, worktrees paralelas e regressão final
 │   │   ├── qa_flow.py                      # Orquestrador QA Explorer -> QA Tester -> PO Acceptor
-│   │   ├── orchestrator.py                 # Grafo completo ponta a ponta c/ loops, review e checkpoints
+│   │   ├── orchestrator.py                 # Grafo completo ponta a ponta c/ loops, review, FinOps e checkpoints
 │   │   └── report.py                       # Relatórios individuais Markdown, RELATORIO_ENTREGA.md e resumo CLI
 │   ├── evals/
 │   │   └── runner.py                       # Motor de AI Evals em cópia isolada + comparativo de regressões
 │   └── cli/
 │       ├── main.py                         # Comandos principais `squad ...`
+│       ├── cache.py                        # Subcomandos `squad cache ...`
 │       ├── dashboard.py                    # TerminalDashboard (rich.Live), PlainProgressReporter e `watch`
 │       ├── evals.py                        # Subcomandos `squad eval ...`
+│       ├── models.py                       # Subcomandos `squad models ...`
 │       ├── skills.py                       # Subcomandos `squad skills ...`
 │       ├── telegram.py                     # Subcomandos `squad telegram ...`
 │       └── workspace.py                    # Subcomandos `squad workspace ...`
-└── tests/                                  # 21 arquivos com 128 testes automatizados (pytest)
+└── tests/                                  # 25 arquivos com 195 testes automatizados (pytest)
 ```
 
 ---
@@ -196,6 +207,7 @@ A seleção do provedor segue a ordem em `create_llm_provider`:
 | **Limite de Prompt** | `120_000` bytes (Linux); `30_000` chars no Windows (`CreateProcessW` trunca o miolo preservando início e schema final) | Sem limite de 32 KB no Windows (recomendado para Windows corporativo e tarefas grandes) |
 | **Timeout padrão** | `300s` (+ `15s` de tolerância no leitor de stdout) | `300s` (+ `15s` de tolerância no subprocesso) |
 | **Execução de Tools** | Desabilitada por instrução + diretório temporário vazio | Desabilitada nativamente via `--tools ""` |
+| **Custo (`cost_usd`)** | Estimado automaticamente em `call_llm` via `estimate_cost_usd` ([`budget.py`](../src/squad/core/budget.py)) | Informado nativamente via `total_cost_usd` (com fallback em `estimate_cost_usd` se ausente; `0.0` em cache local) |
 
 ---
 
@@ -258,7 +270,7 @@ flowchart TD
 
 ## 5. Ciclo de Vida Interno (`BaseAgent`) e Contratos dos Agentes
 
-Todo agente herda de [`BaseAgent`](../src/squad/core/agent.py) e executa o mesmo ciclo padronizado em `run(raw_input)`:
+Todo agente herda de [`BaseAgent`](../src/squad/core/agent.py) e executa o mesmo ciclo padronizado em `run(raw_input)`, usando o padrão **Template Method** (`on_execute_start` + `post_validate` retornando `PostValidateResult`) para centralizar retry, escalonamento de tier na última tentativa (`stage="retry"`), invalidação de sessão em mudança de rota, anti-injection e checagem de `BudgetGuard` antes de cada chamada LLM (`check_before_call`). O contexto de domínio da persona é desacoplado via `AgentConfig.domain_context` (configurável em `agent.yaml` ou `SQUAD_DOMAIN_CONTEXT`).
 
 ```mermaid
 sequenceDiagram
@@ -284,14 +296,13 @@ sequenceDiagram
         Ag->>Hum: 4. Pausa Dashboard Live + [a]provar / [e]ditar / [r]ejeitar
     end
     Ag->>Repo: 5. gather_context() (RAG + perfil + histórico)
-    loop Até max_retries + 1
-        Ag->>LLM: Prompt da tarefa + Skills ativas (always/trigger) + JSON Schema
+    loop Até max_retries + 1 (Template Method)
+        Ag->>Ag: BudgetGuard.check_before_call() (aborta sem retry se excedido)
+        Ag->>LLM: Prompt isolado (<untrusted_data>) + Skills + JSON Schema (escala tier no último retry)
         LLM-->>Ag: Resposta JSON validada via Pydantic
-        opt Agente é Dev ou QA Tester
-            Ag->>Repo: Snapshot -> apply_changes_materialized (edits/patch/content) -> mvn -B test
-            alt Falha de patch ou Maven
-                Ag->>Repo: Rollback (restore_snapshot) + injeta erro/diff no retry
-            end
+        Ag->>Repo: post_validate() (TechLead: RAG | Dev/QA: SAST + Patch + mvn -B test)
+        alt Falha de validação, SAST, patch ou Maven
+            Ag->>Repo: Rollback (restore_snapshot) + injeta erro/diff no próximo retry
         end
     end
     Ag-->>Orq: AgentResult(DONE | IMPEDED | FAILED, output, usage)
@@ -305,7 +316,7 @@ sequenceDiagram
 | **`tech-lead`** | Tech Lead (Desenho & Code Review) | `true` | `1` | `TechLeadInput` → `TechDesign` (`02_tech_design.json`) / `TechReviewReport` (`03_tech_review.json`) | Bloqueia com `0` tokens se `story.open_questions` não estiver vazio; `validate_tech_design` exige 100% de cobertura dos `AC-*`, DAG acíclico em `depends_on` e verificação no RAG de componentes `change: modify`. |
 | **`dev`** (`dev-task-1..N`) | Engenheiro de Software Java 21 / Spring Boot 4 | `false` | `2` | `DevInput` → `DevOutput` (`03_dev-task-*.json`) | Implementa em `git worktree` isolada usando `edits` (preferencial em `modify`) ou `content`; só commita se `mvn -B test` passar; suporta `execution_status: "impeded"`. |
 | **`qa-explorer`** | QA (Exploração de Cenários) | `false` | `1` | `QAExploreInput` → `TestPlan` (`04_test_plan.json`) | Roda em paralelo aos Devs sem ver código de produção; cobre todos os `AC-*` com cenários `SC-1..N` (`positive`, `negative`, `boundary`, `contract`, `security`). |
-| **`qa-tester`** | QA (Auditoria & Testes) | `false` | `2` | `QATestInput` → `QAReport` (`05_qa_report.json`) | Só inicia se `mvn -B test` inicial estiver verde; bloqueado de modificar fora de `src/test/`; reprova (`rejected`) com `BugReport`s estruturados se houver falha. |
+| **`qa-tester`** | QA (Auditoria & Testes) | `false` | `2` | `QATestInput` → `QAReport` (`05_qa_report.json`) | Executa `mvn -B test` inicial uma única vez no readiness e reaproveita o resultado no contexto (evitando build duplicado); bloqueado fora de `src/test/`; reprova (`rejected`) com `BugReport`s estruturados se houver falha. |
 | **`po-acceptor`** | Product Owner (Aceite Final) | `true` | `1` | `POAcceptInput` → `POAcceptance` (`06_po_acceptance.json`) | Bloqueia com `0` tokens se `qa_report.verdict != "approved"`; confronta evidências com `AC-1..N`, `api_contract` e `breaking_changes`; redige `release_notes`. |
 | **`hello`** | Agente mínimo de exemplo | `true` | `1` | `HelloInput` → `HelloOutput` | Utilizado para testes rápidos de fluxo `run-agent`. |
 
@@ -359,7 +370,7 @@ Localizado em [`src/squad/rag/`](../src/squad/rag):
 - **L1 — Chunks AST & BM25 (`java_parser.py` + `store.py`):** classes e métodos completos (até `4_000` chars/chunk) indexados em SQLite FTS5 com tokenizador `split_terms` que decompõe `camelCase` e `snake_case`.
 - **L2 — Perfil Arquitetural (`PROJECT_PROFILE.md`):** stack Maven/Gradle, versão Spring Boot/Java, dependências, padrões (`ProblemDetail`, `record`, `Pageable`, `@Transactional`, Flyway) e frameworks de teste (`@WebMvcTest`, `@DataJpaTest`, `@SpringBootTest`, `@MockitoBean`, `Testcontainers`, `WireMock`, etc.).
 - **L3 — Grafo de Impacto (`edges` + `store.impact`):** fechamento transitivo reverso para identificar quais Controllers/Services/Testes são impactados ao editar um componente.
-- **L4 & L5 — Memória Evolutiva (`KNOWLEDGE_BASE.md` + `curator.py`):** após o aceite do PO, grava resumo, endpoints, componentes, ADRs, lições de QA e *Golden Example* como memória (`kind='memory'`). Em demandas similares futuras, `context.py` reduz pela metade a carga de chunks brutos (`effective_k = k // 2`).
+- **L4 & L5 — Memória Evolutiva (`KNOWLEDGE_BASE.md` + `curator.py`):** após o aceite do PO, grava resumo, endpoints, componentes, ADRs, lições de QA e *Golden Example* como memória (`kind='memory'`). A leitura (`read_knowledge_summary`) realiza **corte semântico por blocos completos `## Demanda ...`** do mais recente ao mais antigo (removendo o bloco ```` ```java ```` antes de truncar se uma única demanda exceder `max_chars`, preservando metadados L2/L4/L5 e evitando *context rot*). Em demandas similares futuras, `context.py` reduz pela metade a carga de chunks brutos (`effective_k = k // 2`).
 
 ### 8.2 Orçamentos de Contexto RAG por Agente
 - **`POAgent`:** apenas endpoints publicados e resumo da `KNOWLEDGE_BASE.md` (`max_chars=1200`), **sem expor código-fonte Java**.
@@ -392,7 +403,7 @@ Se múltiplos projetos forem atingidos, `run-workflow` e `run-demand` executam o
   - `02_TECH_DESIGN_REPORT.md` (contrato, tarefas, alertas de validação e suposições);
   - `03_TECH_REVIEW_REPORT.md` (achados de Code Review arquitetural/OWASP/JPA/concorrência);
   - `06_PO_ACCEPTANCE_REPORT.md` (auditoria dos ACs e Release Notes).
-- **Consolidado (`RELATORIO_ENTREGA.md` + Resumo no Terminal):** KPIs, diagramas Mermaid (fluxo real, arquitetura, sequência), gráficos `xychart-beta` de tokens e tempo, comparativo **Antes vs. Depois** (diff unificado + código anterior e novo), insights automáticos de performance, commits, PR URL e diagnóstico acionável caso algum agente bloqueie ou falhe.
+- **Consolidado (`RELATORIO_ENTREGA.md` + Resumo no Terminal):** KPIs, diagramas Mermaid (fluxo real, arquitetura, sequência), gráficos `xychart-beta` de tokens e tempo, **Custo Estimado / Real (FinOps em USD)**, comparativo **Antes vs. Depois** (diff unificado + código anterior e novo), insights automáticos de performance, resumo de segurança (`security_audit.jsonl`), commits, PR URL e diagnóstico acionável caso algum agente bloqueie ou falhe.
 
 ---
 
@@ -402,7 +413,7 @@ Gerenciada por [`GitFlowManager`](../src/squad/core/gitflow.py) e pela skill [`s
 
 1. **Detecção da Estratégia:** se `develop` existir (local ou `origin/develop`), usa **Git Flow** automaticamente (`base_branch = develop`). Caso contrário, pergunta **uma única vez** ao humano (`[g]itflow` vs `[t]runk-based`) e persiste em `<repo>/.squad/git_strategy.json`.
 2. **Branch da Demanda:** `feature/<KEY>-<slug>`, `bugfix/<KEY>-<slug>` (quando `issue_type` é Bug) ou `hotfix/<KEY>-<slug>` (Hotfix / Bug `Highest`/`Critical`, sempre a partir de `main`/`master`).
-3. **Execução Paralela Segura em Worktrees:** cada tarefa `TASK-N` em `execute_dev_waves` executa em sua própria worktree `.squad/worktrees/<KEY>/<task>` e branch `task/<KEY>/<task>`. Ao concluir com `mvn -B test` verde, faz merge `--no-ff` para a branch da demanda (reconciliando conflito 1x automaticamente se ocorrer) e executa build integrado quando múltiplas tarefas paralelas são mergeadas na mesma onda.
+3. **Execução Paralela Segura em Worktrees e Regressão Integral Final:** cada tarefa `TASK-N` em `execute_dev_waves` executa em sua própria worktree `.squad/worktrees/<KEY>/<task>` e branch `task/<KEY>/<task>`. Ao concluir com `mvn -B test` verde, faz merge `--no-ff` para a branch da demanda (reconciliando conflito 1x automaticamente se ocorrer), executa build integrado quando múltiplas tarefas paralelas são mergeadas na mesma onda e garante **regressão integral obrigatória** (`mvn -B test`) ao final de todas as ondas (inclusive em retomadas ou ondas sequenciais posteriores).
 4. **Commits Atômicos:** Conventional Commits `feat(<KEY>): [TASK-N] ...` e `fix(<KEY>): [BUGFIX-N] ...`.
 5. **Pull Request sem Merge Automático:** após `po-acceptor`, gera `PULL_REQUEST.md`, realiza `git push -u origin <branch>` (se houver remote `origin`), tenta `gh pr create` e gera a URL de abertura de PR (suporta GitHub, GitLab, Bitbucket e Azure DevOps).
 6. **Proteção de Workspace:** mantém `<repo>/.squad/.gitignore` com `*` para não vazar `index.db`, `worktrees/` ou artefatos temporários nos commits da API.
@@ -423,9 +434,13 @@ Executa o ciclo completo da Squad: `PO → Tech Lead → [Devs ‖ QA Explorer] 
   - `--model <str>`: modelo LLM (ex.: `gemini-3.8-flash-medium` no `agy`, `sonnet` ou `opus` no `claude`).
   - `--provider <auto|agy|claude>`: provedor CLI (padrão `auto`).
   - `--effort <low|medium|high>`: nível de raciocínio/esforço do LLM (sobrescreve `SQUAD_EFFORT`).
+  - `--profile <eco|balanced|quality>`: perfil de roteamento de modelos por papel (sobrescreve `SQUAD_PROFILE`).
+  - `--cache / --no-cache`: habilita/desabilita cache local persistente SQLite (`~/.squad/llm_cache.db`; padrão `--cache`).
   - `--no-resume`: ignora checkpoints salvos e executa do zero.
   - `--no-build`: desabilita execução do `mvn -B test` nos agentes Dev e QA Tester.
   - `--targeted-tests / --full-tests`: executa testes Maven direcionados (`-Dtest=<classes impactadas>`) por tarefa Dev e suíte integral no fechamento das ondas (padrão `--targeted-tests`).
+  - `--allow-build-edits`: autoriza explicitamente alterações em `pom.xml`, `build.gradle*` e `application*.yml` pelos Devs.
+  - `--sandbox-docker <imagem>`: executa `mvn test` em container Docker efêmero isolado (`--network none --cap-drop ALL --security-opt no-new-privileges`).
   - `--review-po / --no-review-po`: exige aprovação humana explícita de `01_PO_REFINEMENT_REPORT.md` antes de seguir para o Tech Lead (padrão `--no-review-po`).
   - `--skip-po`: pula o agente PO e converte os critérios humanos diretamente para `RefinedStory` com `0` tokens.
   - `--parse-text`: ativa normalização leve via LLM caso o `.txt`/`.md` seja um copia-e-cola desestruturado do Jira.
@@ -437,6 +452,8 @@ Executa o ciclo completo da Squad: `PO → Tech Lead → [Devs ‖ QA Explorer] 
   - `--json`: suprime dashboard/resumo e imprime apenas o JSON final `SquadWorkflowResult`.
   - `--telegram / --no-telegram`: espelha o dashboard live e os gates humanos no Telegram de forma opcional e fail-safe.
   - `--remote-only`: aguarda aprovações prioritariamente pelo Telegram (com fallback automático para terminal se o canal falhar).
+  - `--max-tokens <int>`: circuit breaker FinOps de tokens do workflow (padrão `1500000`; `0` = ilimitado; sobrescreve `SQUAD_MAX_TOKENS`).
+  - `--max-cost-usd <float>`: circuit breaker FinOps de custo USD do workflow (padrão `5.00`; `0` = ilimitado; sobrescreve `SQUAD_MAX_COST_USD`).
 
 #### `squad run-demand <demand_file>`
 Executa apenas a fase de refinamento (`PO → Tech Lead`), gerando `01_refined_story.json`, `02_tech_design.json` e seus respectivos relatórios Markdown.
@@ -475,7 +492,7 @@ Registra a decisão humana para um impedimento escalado (`impediments/pending_hu
 
 #### `squad list-agents` e `squad run-agent <agent> --input <json>`
 - `squad list-agents`: lista todos os papéis registrados (`hello`, `po`, `tech-lead`, `dev`, `qa-explorer`, `qa-tester`, `po-acceptor`).
-- `squad run-agent <agent> -i <arquivo.json> [--model ...] [--provider ...]`: executa um único agente isoladamente no terminal (readiness → apresentação → aprovação → execução).
+- `squad run-agent <agent> -i <arquivo.json> [--model ...] [--provider ...] [--effort ...] [--profile ...] [--cache/--no-cache] [--max-tokens 300000] [--max-cost-usd 1.50]`: executa um único agente isoladamente no terminal (readiness → apresentação → aprovação → execução) com circuit breaker FinOps próprio (padrão `300.000` tokens / `USD 1.50`; `0` = ilimitado).
 
 ---
 
@@ -558,13 +575,18 @@ Permite rodar demandas *golden* definidas em [`evals/suite.yaml`](../evals/suite
 
 ---
 
-### 11.9 Roteamento de Modelos por Papel (`squad models ...`) e Cache Persistente (`squad cache ...`)
+### 11.9 Roteamento de Modelos (`squad models ...`), Cache Persistente (`squad cache ...`) e FinOps (`budget.py`)
 
-Implementado em [`routing.py`](../src/squad/core/routing.py) e [`cache.py`](../src/squad/core/cache.py), cada agente declara seu **tier semântico** em `agent.yaml` (`fast`, `balanced` ou `reasoning`) e `readiness_tier: fast`:
+Implementado em [`routing.py`](../src/squad/core/routing.py), [`cache.py`](../src/squad/core/cache.py) e [`budget.py`](../src/squad/core/budget.py), cada agente declara seu **tier semântico** em `agent.yaml` (`fast`, `balanced` ou `reasoning`) e `readiness_tier: fast`:
 
 - **Precedência de resolução:** `--model`/`--effort` da CLI `>` override por papel em `~/.squad/models.yaml` `>` override no `agent.yaml` `>` mapa do provedor em `~/.squad/models.yaml` `>` defaults internos (`claude`: `haiku/low`, `sonnet/medium`, `opus/high`; `agy`: modelo padrão da sessão calibrado em `low`/`low`/`medium`, reservando `high` para `--profile quality`).
 - **Perfis (`--profile` ou `SQUAD_PROFILE`):** `eco` (menor custo/esforço `low`), `balanced` (padrão) e `quality` (eleva tiers principais para `reasoning`/`high`, mantendo `readiness` enxuto).
-- **Escalonamento no último retry:** `dev` possui `escalate_tier_on_retry: true`, elevando `balanced → reasoning` apenas se esgotar tentativas intermediárias.
+- **Escalonamento unificado no último retry:** gerenciado centralmente pelo *Template Method* em `BaseAgent.execute` e `run_structured_task` (incluindo invalidação de `session_id` quando a rota muda). Ativo por padrão no `dev` (`escalate_tier_on_retry: true`) e suportado em qualquer agente (`tech-lead`, `qa-tester`, etc.).
+- **Circuit Breaker FinOps em Runtime (`BudgetGuard`):**
+  - Compartilhado de forma *thread-safe* entre todos os agentes e ondas paralelas do workflow;
+  - Verifica o teto **antes** de cada chamada LLM (`check_before_call`): preserva uma resposta já paga caso conclua a etapa, mas dispara `BudgetExceededError` (não retriable) antes de qualquer novo retry ou próximo agente;
+  - **Tetos padrão:** `1.500.000` tokens e `USD 5.00` em `run-workflow`; `300.000` tokens e `USD 1.50` em `run-agent` (precedência: flag CLI `>` `SQUAD_MAX_TOKENS`/`SQUAD_MAX_COST_USD` `>` padrão; passar `0` desativa o teto);
+  - **Estimativa de custo fallback (`estimate_cost_usd`):** quando o provedor não informa `cost_usd` (ex.: `AntigravityProvider`), `call_llm` calcula o custo estimado considerando desconto de `cache_read_tokens` (mantendo `0.0` em *cache hits* locais e preservando valores reais do `ClaudeCodeProvider`).
 - **Cache em 3 níveis:**
   1. **Prefix Caching automático:** prompts posicionam blocos estáticos (`system_prompt`, RAG e JSON Schema) antes da entrada dinâmica.
   2. **Sessões persistentes de retry:** tentativas de correção reutilizam `--conversation <id>` (`agy`) ou `--resume <id>` (`claude`) enviando apenas o delta do erro (com fallback automático stateless se a sessão expirar ou se o tier escalar).
@@ -597,11 +619,11 @@ Controles determinísticos (`0` tokens) ativos por padrão em todo o pipeline:
 - **SAST Determinístico Pré-Commit (`scan_changes_sast`, 0 tokens):**
   - Roda sobre as alterações do `DevAgent` e `QATesterAgent` **antes** do `mvn test` e do `git commit`: bloqueia `Runtime.getRuntime().exec`, `ProcessBuilder`, `ScriptEngineManager`, `ObjectInputStream`, desabilitação de TLS (`TrustAll`/`HostnameVerifier`) e concatenação SQL direta em produção; registra alertas (`warning`) para `@CrossOrigin("*")`, `.csrf(...disable())` e novas dependências/plugins em `pom.xml`/`build.gradle`.
 - **Defesa contra Prompt Injection e DoS de Intake:**
-  - Dados externos (demandas Jira, comentários, RAG e código-fonte) são envolvidos em delimitadores `<untrusted_data_<sha256>>` (determinísticos para preservar *Prefix Caching* e Cache SQLite, mas imunes a fechamento forjado) com escape de tags de controle (`</instrucoes_do_sistema>`, `<system>`, `</lembrete_final>`), inclusive antes de gravar em `KNOWLEDGE_BASE.md`.
+  - Dados externos (demandas Jira, comentários, RAG e código-fonte) são envolvidos em delimitadores `<untrusted_data_<sha256>>` (determinísticos para preservar *Prefix Caching* e Cache SQLite, mas imunes a fechamento forjado) com escape de tags de controle (`</instrucoes_do_sistema>`, `<system>`, `</lembrete_final>`) em **todas** as etapas do agente (`check_readiness`, `present`, `build_task_prompt`, `run_structured_task`, sanitização de `feedback` do aprovador e antes de gravar em `KNOWLEDGE_BASE.md`).
   - Arquivos de entrada (`.json`, `.xml`, `.txt`, `.md`, `--tech-spec`, `--tech-design`) respeitam limite máximo de `2 MB` (`MAX_INTAKE_FILE_BYTES`).
   - *Nota operacional:* o `ClaudeCodeProvider` trafega prompts via `stdin` (sem expor código em `argv`/`ps aux`); em hosts multiusuário onde a visibilidade de `argv` for sensível, prefira `--provider claude` ou execute em container isolado.
 - **Trilha de Auditoria Imutável (`security_audit.jsonl`):**
-  - Gravada em `<repo>/.squad/demands/<KEY>/security_audit.jsonl` (`chmod 0o600`, append-only, com *redaction* automático) registrando `workflow_start`, bloqueios de segurança (`dev_security_block`, `qa_security_block`), alertas SAST (`sast_warning`), commits com SHA-256 dos arquivos alterados (`dev_commit`) e criação de PR (`pr_created`), com resumo automático na seção **9. Segurança & Conformidade** do `RELATORIO_ENTREGA.md`.
+  - Gravada em `<repo>/.squad/demands/<KEY>/security_audit.jsonl` (`chmod 0o600`, append-only, com *redaction* automático) registrando `workflow_start` (com limites FinOps), bloqueios de segurança (`dev_security_block`, `qa_security_block`), acionamentos do circuit breaker FinOps (`budget_exceeded`), alertas SAST (`sast_warning`), commits com SHA-256 dos arquivos alterados (`dev_commit`) e criação de PR (`pr_created`), com resumo automático na seção **9. Segurança & Conformidade** do `RELATORIO_ENTREGA.md`.
 
 ---
 
@@ -661,9 +683,12 @@ Dentro do repositório alvo da API:
 
 | Variável | Onde é lida | Finalidade |
 | :--- | :--- | :--- |
-| **`SQUAD_PROVIDER`** | [`llm.py`](../src/squad/core/llm.py#L429) | Define provedor padrão (`agy` ou `claude`) quando `--provider` está em `auto`. |
-| **`SQUAD_EFFORT`** | [`llm.py`](../src/squad/core/llm.py#L430) | Define o nível padrão de esforço/raciocínio (`low`, `medium` ou `high`) quando `--effort` não é informado na CLI. |
-| **`SQUAD_PROFILE`** | [`routing.py`](../src/squad/core/routing.py#L170) | Define o perfil padrão de roteamento (`eco`, `balanced` ou `quality`) quando `--profile` não é informado na CLI. |
+| **`SQUAD_PROVIDER`** | [`llm.py`](../src/squad/core/llm.py#L450) | Define provedor padrão (`agy` ou `claude`) quando `--provider` está em `auto`. |
+| **`SQUAD_EFFORT`** | [`llm.py`](../src/squad/core/llm.py#L451) | Define o nível padrão de esforço/raciocínio (`low`, `medium` ou `high`) quando `--effort` não é informado na CLI. |
+| **`SQUAD_PROFILE`** | [`routing.py`](../src/squad/core/routing.py#L175) | Define o perfil padrão de roteamento (`eco`, `balanced` ou `quality`) quando `--profile` não é informado na CLI. |
+| **`SQUAD_MAX_TOKENS`** | [`budget.py`](../src/squad/core/budget.py#L121) | Sobrescreve o teto padrão de tokens do circuit breaker FinOps (`0` = ilimitado). |
+| **`SQUAD_MAX_COST_USD`** | [`budget.py`](../src/squad/core/budget.py#L127) | Sobrescreve o teto padrão de custo USD do circuit breaker FinOps (`0` = ilimitado). |
+| **`SQUAD_DOMAIN_CONTEXT`** | [`config.py`](../src/squad/core/config.py#L152) | Sobrescreve o contexto de domínio padrão do `BaseAgent` quando não definido em `agent.yaml`. |
 | **`SQUAD_MODELS_CONFIG`** | [`routing.py`](../src/squad/core/routing.py#L95) | Sobrescreve o caminho padrão `~/.squad/models.yaml`. |
 | **`SQUAD_CACHE_DB`** | [`cache.py`](../src/squad/core/cache.py#L37) | Sobrescreve o caminho padrão do banco SQLite de cache (`~/.squad/llm_cache.db`). |
 | **`SQUAD_CACHE_TTL_HOURS`** | [`cache.py`](../src/squad/core/cache.py#L42) | Define o TTL em horas das entradas do cache local (padrão: `24`). |
@@ -678,7 +703,7 @@ Dentro do repositório alvo da API:
 
 ### 13.3 Suíte de Testes Automatizados
 
-O projeto conta com **24 arquivos de teste (`182` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent`, RAG/AST, workspace multi-repo, Git Flow/worktrees, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, Quick Wins de eficiência, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry, cache local SQLite (`LLMCache`) e testes adversariais completos de segurança (Fases S1 a S4: política de arquivos, redaction, sandbox, SAST pré-commit, anti-injection e trilha `security_audit.jsonl`):
+O projeto conta com **25 arquivos de teste (`195` testes no total)** em [`tests/`](../tests) cobrindo contratos, `BaseAgent` (*Template Method* `post_validate`, `domain_context` e defaults seguros), RAG/AST e corte semântico da `KNOWLEDGE_BASE.md`, workspace multi-repo, Git Flow/worktrees e regressão integral pós-ondas, escalonamento de impedimentos, evolução do PO/Tech Lead, relatórios, Dashboard Live + concorrência sem deadlock, `--skip-po` / `--tech-spec`, edição por patch/`TextEdit`, ingestão Jira (`.txt`/`.md`/`.xml`/`.json`), canal remoto Telegram fail-safe, pré-build único no `QATesterAgent`, testes Maven direcionados, framework de AI Evals, roteamento de modelos por papel (`ModelRouter`), Prefix Caching, sessões persistentes de retry, cache local SQLite (`LLMCache`), FinOps em runtime (`BudgetGuard` thread-safe e `estimate_cost_usd`) e testes adversariais completos de segurança (Fases S1 a S4: política de arquivos, redaction, sandbox, SAST pré-commit, anti-injection em todas as etapas e trilha `security_audit.jsonl`):
 
 ```bash
 # Linux / macOS

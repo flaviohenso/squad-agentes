@@ -573,8 +573,8 @@
             <text x="190" y="186" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">Orquestrador (orchestrator.py)</text>
             <text x="190" y="204" fill="#98a9cc" font-size="11.5" text-anchor="middle">Checkpoints · Ondas Topológicas · Review · Bugfix</text>
             <rect x="362" y="164" width="310" height="52" rx="8" fill="#1c2a52" stroke="#4f8cff"/>
-            <text x="517" y="186" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">BaseAgent + Config/Skills + ProgressTracker</text>
-            <text x="517" y="204" fill="#98a9cc" font-size="11.5" text-anchor="middle">always | trigger | index · JSON Schema · Retries</text>
+            <text x="517" y="186" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">BaseAgent (Template Method) + FinOps</text>
+            <text x="517" y="204" fill="#98a9cc" font-size="11.5" text-anchor="middle">post_validate · BudgetGuard · Router · Cache</text>
 
             <rect x="38" y="232" width="198" height="50" rx="8" fill="#192344" stroke="#a78bfa"/>
             <text x="137" y="253" fill="#ddd6fe" font-size="12.5" font-weight="700" text-anchor="middle">PO · Tech Lead · PO Aceite</text>
@@ -741,7 +741,7 @@
 
             <rect x="234" y="18" width="186" height="36" rx="8" fill="#172447" stroke="#4f8cff"/>
             <text x="327" y="41" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">2. DoR Semântico</text>
-            <text x="327" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">Checklist do agente</text>
+            <text x="327" y="75" fill="#98a9cc" font-size="12" text-anchor="middle">Anti-Injection + Budget</text>
             <text x="327" y="92" fill="#fbbf24" font-size="11.5" text-anchor="middle">Bloqueia c/ perguntas</text>
 
             <rect x="450" y="18" width="204" height="36" rx="8" fill="#172447" stroke="#22d3ee"/>
@@ -767,21 +767,21 @@
 
             <!-- Caixa de Retry Loop -->
             <rect x="24" y="128" width="1052" height="198" rx="12" fill="#0d1428" stroke="#2d4276"/>
-            <text x="44" y="154" fill="#22d3ee" font-size="13" font-weight="700">Mecanismo de Qualidade Automática (Loop até max_retries + 1)</text>
+            <text x="44" y="154" fill="#22d3ee" font-size="13" font-weight="700">Template Method Unificado (Loop até max_retries + 1 · BudgetGuard · Retry Escalation)</text>
 
             <rect x="44" y="172" width="310" height="132" rx="10" fill="#141e3a" stroke="#3b5998"/>
-            <text x="60" y="196" fill="#fff" font-size="13" font-weight="700">1) Validação de Contrato</text>
-            <text x="60" y="218" fill="#cbd5e1" font-size="12">• Resposta JSON extraída e validada</text>
-            <text x="60" y="238" fill="#cbd5e1" font-size="12">  contra OutputModel Pydantic.</text>
-            <text x="60" y="262" fill="#cbd5e1" font-size="12">• Erros voltam automaticamente no</text>
-            <text x="60" y="282" fill="#cbd5e1" font-size="12">  prompt para autocorreção.</text>
+            <text x="60" y="196" fill="#fff" font-size="13" font-weight="700">1) FinOps, Contrato &amp; Anti-Injection</text>
+            <text x="60" y="218" fill="#cbd5e1" font-size="12">• BudgetGuard valida teto antes da LLM.</text>
+            <text x="60" y="238" fill="#cbd5e1" font-size="12">• &lt;untrusted_data&gt; em todas as etapas.</text>
+            <text x="60" y="262" fill="#cbd5e1" font-size="12">• Escala tier no último retry (e reseta</text>
+            <text x="60" y="282" fill="#cbd5e1" font-size="12">  sessão se a rota mudar).</text>
 
             <rect x="394" y="172" width="318" height="132" rx="10" fill="#141e3a" stroke="#22d3ee"/>
-            <text x="410" y="196" fill="#fff" font-size="13" font-weight="700">2) Validação de Patch em Memória</text>
-            <text x="410" y="218" fill="#cbd5e1" font-size="12">• edits/patch conferidos antes do disco.</text>
-            <text x="410" y="238" fill="#cbd5e1" font-size="12">• QA Tester bloqueado fora de src/test/.</text>
-            <text x="410" y="262" fill="#cbd5e1" font-size="12">• Se trecho não casa, aponta linhas</text>
-            <text x="410" y="282" fill="#cbd5e1" font-size="12">  similares (difflib) sem sujar worktree.</text>
+            <text x="410" y="196" fill="#fff" font-size="13" font-weight="700">2) post_validate: SAST &amp; Patch</text>
+            <text x="410" y="218" fill="#cbd5e1" font-size="12">• SAST pré-commit + detecção de segredos.</text>
+            <text x="410" y="238" fill="#cbd5e1" font-size="12">• edits/patch conferidos antes do disco.</text>
+            <text x="410" y="262" fill="#cbd5e1" font-size="12">• QA Tester bloqueado fora de src/test/</text>
+            <text x="410" y="282" fill="#cbd5e1" font-size="12">  e dicas difflib em erro de search.</text>
 
             <rect x="752" y="172" width="304" height="132" rx="10" fill="#142d2c" stroke="#34d399"/>
             <text x="768" y="196" fill="#a7f3d0" font-size="13" font-weight="700">3) Compilação e Rollback Real</text>
@@ -849,7 +849,7 @@
               <td><code>false</code></td>
               <td><code>2</code></td>
               <td><code>QATestInput</code> → <code>05_qa_report.json</code></td>
-              <td>Só inicia com build inicial verde; pode criar testes só em <code>src/test/</code>; reprova com <code>BugReport</code>s reproduzíveis se falhar.</td>
+              <td>Executa pré-build Maven uma única vez (reaproveitado no contexto); só altera em <code>src/test/</code>; reprova com <code>BugReport</code>s se falhar.</td>
             </tr>
             <tr>
               <td><code>po-acceptor</code></td>
@@ -892,7 +892,7 @@
           </div>
           <div class="card">
             <h3>L4 &amp; L5 — Memória Evolutiva</h3>
-            <p class="muted" style="font-size:13.5px"><code>curator.py</code> registra demandas entregues em <code>KNOWLEDGE_BASE.md</code> como <em>Golden Examples</em>, reduzindo pela metade os chunks necessários em demandas futuras.</p>
+            <p class="muted" style="font-size:13.5px"><code>curator.py</code> grava entregas em <code>KNOWLEDGE_BASE.md</code> e lê por <strong>blocos completos de demanda</strong> (sem truncar código ao meio), reduzindo pela metade os chunks em demandas futuras.</p>
           </div>
         </div>
         <div class="grid-2">
@@ -1068,7 +1068,7 @@ uv run squad skills import ~/.gemini/skills/minha-skill</pre>
             <h3>Relatório Final Completo</h3>
             <ul>
               <li>Markdown por fase (<code>01</code> a <code>06</code>) + <code>RELATORIO_ENTREGA.md</code>.</li>
-              <li>Inclui KPIs, Mermaid, gráfico de tokens/tempo, <strong>Antes vs. Depois</strong>, commits e URL do PR.</li>
+              <li>Inclui KPIs, Mermaid, tokens/tempo, <strong>Custo (USD)</strong>, trilha <code>security_audit.jsonl</code>, <strong>Antes vs. Depois</strong> e URL do PR.</li>
               <li>Diagnóstico claro de retomada quando bloqueado.</li>
             </ul>
           </div>
@@ -1111,7 +1111,7 @@ uv run squad telegram check <span class="cmd-flag">&amp;&amp;</span> uv run squa
             <h3 style="color:var(--amber)">Cuidados (Visão Crítica)</h3>
             <ul>
               <li><strong>Delimite escopo:</strong> informe claramente "o que não alterar" para evitar falsos bloqueios e retries.</li>
-              <li><strong>Custo de tokens:</strong> modelos com <em>thinking</em> pesado + micro-quebra em muitas ondas aumentam tokens/tempo — use <code>--skip-po</code>, <code>--no-tech-review</code> ou modelo mais leve em CRUDs simples.</li>
+              <li><strong>FinOps &amp; Controle de Custo:</strong> use <code>--profile eco|balanced|quality</code>, cache SQLite e o <strong>Circuit Breaker FinOps</strong> nativo (<code>--max-tokens</code> / <code>--max-cost-usd</code>; padrões <code>1.5M / USD 5.00</code> no workflow e <code>300k / USD 1.50</code> por agente; <code>0</code> desabilita).</li>
               <li><strong>Review humano final</strong> no PR é inegociável.</li>
             </ul>
           </div>
@@ -1136,7 +1136,7 @@ uv run squad telegram check <span class="cmd-flag">&amp;&amp;</span> uv run squa
             <pre><span class="cmd-comment"># 1. Sincronizar ambiente via uv (Linux/Windows Zero-Admin)</span>
 uv sync
 
-<span class="cmd-comment"># 2. Validar suíte interna (112 testes)</span>
+<span class="cmd-comment"># 2. Validar suíte interna (195 testes)</span>
 uv run pytest -q
 
 <span class="cmd-comment"># 3. Cadastrar repositórios Java do time</span>

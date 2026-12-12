@@ -72,8 +72,9 @@ flowchart TB
     end
 
     subgraph Core["Núcleo (squad.core)"]
-        BASE["BaseAgent (Schema DoR -> LLM DoR -> Gate -> Execução)"]
-        CFG["Config & Skill Loader (always | trigger | index)"]
+        BASE["BaseAgent (Template Method: DoR -> Gate -> Execução -> post_validate)"]
+        CFG["Config & Skill Loader (always | trigger | index + domain_context)"]
+        FINOPS["BudgetGuard (FinOps Circuit Breaker) · ModelRouter · LLMCache · Security"]
         EVT["ProgressTracker (Estado Live & Eventos Thread-Safe)"]
         LLM["LLMProvider (agy CLI | claude CLI via stdin)"]
         SANDBOX["Sandbox (TextEdit/Patch + Snapshot + mvn -B test + Rollback)"]
@@ -103,7 +104,7 @@ flowchart TB
     HUMAN <--> DASH
     EVT --> DASH
     ROLES -. "herdam" .-> BASE
-    BASE --> CFG & LLM & EVT
+    BASE --> CFG & FINOPS & LLM & EVT
     ROLES --> SANDBOX & GIT --> JAVA
     JAVA --> PARSER --> INDEXER --> STORE --> REPOMAP & WS
     REPOMAP & STORE --> ROLES
@@ -153,7 +154,7 @@ flowchart TD
 
 ## 6. Por Dentro de Cada Agente (`BaseAgent`)
 
-Todos os agentes herdam de [`BaseAgent`](../src/squad/core/agent.py) e seguem o mesmo contrato rigoroso em `run()`:
+Todos os agentes herdam de [`BaseAgent`](../src/squad/core/agent.py) e seguem o mesmo contrato rigoroso em `run()`, usando **Template Method** (`post_validate`), isolamento anti-injection em todas as etapas (`readiness`, `present`, `execute` e `feedback`), escalonamento de tier no último retry e verificação do **Circuit Breaker FinOps (`BudgetGuard`)** antes de cada chamada LLM:
 
 ```mermaid
 sequenceDiagram
@@ -166,21 +167,20 @@ sequenceDiagram
 
     Orq->>Ag: run(input_model)
     Ag->>Ag: 1. Readiness Schema (Pydantic, 0 tokens)
-    Ag->>LLM: 2. Readiness Semântico (Definition of Ready)
+    Ag->>LLM: 2. Readiness Semântico (<untrusted_data> + BudgetGuard)
     opt require_approval == true (po, tech-lead, po-acceptor)
-        Ag->>LLM: 3. Gera Presentation (entendimento, plano, entregáveis)
+        Ag->>LLM: 3. Gera Presentation (<untrusted_data> + BudgetGuard)
         Ag->>Hum: 4. Pausa Dashboard Live / envia botões no Telegram
-        Hum-->>Ag: [a]provar | [e]ditar (+feedback) | [r]ejeitar
+        Hum-->>Ag: [a]provar | [e]ditar (+feedback sanitizado) | [r]ejeitar
     end
     Ag->>Repo: 5. gather_context() (RAG dentro do orçamento de caracteres)
-    loop Até max_retries + 1
-        Ag->>LLM: Prompt estruturado + Rules + Skills ativas + JSON Schema
+    loop Até max_retries + 1 (Template Method)
+        Ag->>Ag: BudgetGuard.check_before_call() (aborta sem retry se excedido)
+        Ag->>LLM: Prompt isolado + Skills + JSON Schema (escala tier no último retry)
         LLM-->>Ag: JSON estrito validado pelo Pydantic OutputModel
-        opt DevAgent ou QATesterAgent
-            Ag->>Repo: snapshot -> apply_changes_materialized -> mvn -B test
-            alt Erro de patch ou Maven vermelho
-                Ag->>Repo: restore_snapshot (rollback integral) + injeta erro no próximo retry
-            end
+        Ag->>Repo: post_validate() (TechLead: RAG | Dev/QA: SAST + Patch + mvn -B test)
+        alt Erro de validação, SAST, patch ou Maven vermelho
+            Ag->>Repo: restore_snapshot (rollback integral) + injeta erro no próximo retry
         end
     end
     Ag-->>Orq: AgentResult(DONE | BLOCKED | IMPEDED | FAILED, usage)
@@ -196,7 +196,7 @@ sequenceDiagram
 | **`tech-lead`** | `true` | `1` | `TechLeadInput` → `02_tech_design.json` / `03_tech_review.json` | Desenho arquitetural (ou modo `align` c/ `--tech-spec`), ADRs, quebra em `DevTask`s topológicas e Code Review. |
 | **`dev`** (`dev-task-1..N`) | `false` | `2` | `DevInput` → `03_dev-task-*.json` | Implementa em `git worktree` usando `edits`/`patch`, exige `mvn -B test` verde e cria commit atômico. |
 | **`qa-explorer`** | `false` | `1` | `QAExploreInput` → `04_test_plan.json` | Roda em paralelo aos Devs sem ver o código de produção, evitando viés de implementação. |
-| **`qa-tester`** | `false` | `2` | `QATestInput` → `05_qa_report.json` | Audita build + cenários `SC-1..N`; bloqueado fora de `src/test/`; abre `BugReport`s se reprovar. |
+| **`qa-tester`** | `false` | `2` | `QATestInput` → `05_qa_report.json` | Executa pré-build Maven uma única vez (reaproveitado no contexto) e audita cenários `SC-1..N`; bloqueado fora de `src/test/`; abre `BugReport`s se reprovar. |
 | **`po-acceptor`** | `true` | `1` | `POAcceptInput` → `06_po_acceptance.json` | Confere `AC-1..N` + contrato contra evidências de QA e gera Release Notes. |
 | **`hello`** | `true` | `1` | `HelloInput` → `HelloOutput` | Agente mínimo para validação rápida de ambiente via `squad run-agent hello`. |
 
@@ -211,7 +211,7 @@ Tudo fica em `<repo>/.squad/` (automaticamente isolado pelo `.gitignore` interno
 - **L1 — Chunks AST + FTS5 BM25 (`java_parser.py` + `store.py`):** métodos e classes Java extraídos via `tree-sitter-java`, indexados por SHA-1 incremental com tokenizador `camelCase`/`snake_case`.
 - **L2 — `PROJECT_PROFILE.md`:** detecta Spring Boot, Java, dependências, `ProblemDetail`, `record`, `@Transactional`, Flyway e frameworks de teste (`@WebMvcTest`, `@DataJpaTest`, `@MockitoBean`, `Testcontainers`, etc.).
 - **L3 — Grafo de Impacto (`edges`):** fechamento transitivo reverso para saber quem depende de quem (inclusive `*Test.java`).
-- **L4/L5 — `KNOWLEDGE_BASE.md` (`curator.py`):** registra entregas aceitas como *Golden Examples* e lições aprendidas, reduzindo pela metade o volume de chunks necessários em demandas futuras (`effective_k = k // 2`).
+- **L4/L5 — `KNOWLEDGE_BASE.md` (`curator.py`):** registra entregas aceitas como *Golden Examples* e lições aprendidas, lidas via **corte semântico por blocos completos `## Demanda ...`** (sem truncar snippets ou listas no meio) e reduzindo pela metade o volume de chunks necessários em demandas futuras (`effective_k = k // 2`).
 
 ### Orçamentos de Contexto e Segurança
 - **`POAgent`:** recebe apenas lista de endpoints e resumo da KB — **nunca** vê código Java bruto.
@@ -282,7 +282,7 @@ Nem sempre a demanda chega em JSON limpo — e muitas vezes **o PO e o Tech Lead
 - **Segundo terminal (`squad watch <KEY>`):** lê `.squad/demands/<KEY>/live_status.json` sem interferir na execução.
 - **Relatórios completos em Markdown (`squad report <KEY>`):**
   - Individuais (`01_PO_REFINEMENT_REPORT.md`, `02_TECH_DESIGN_REPORT.md`, `03_TECH_REVIEW_REPORT.md`, `06_PO_ACCEPTANCE_REPORT.md`);
-  - **`RELATORIO_ENTREGA.md`:** KPIs, diagramas Mermaid, gráfico de tokens/tempo por agente, diff completo **Antes vs. Depois**, branch/PR e diagnóstico caso pare em erro ou impedimento.
+  - **`RELATORIO_ENTREGA.md`:** KPIs, diagramas Mermaid, gráfico de tokens/tempo por agente, **Custo Estimado / Real (USD)**, resumo da trilha **`security_audit.jsonl`**, diff completo **Antes vs. Depois**, branch/PR e diagnóstico caso pare em erro ou impedimento.
 
 ### Controle Remoto via Telegram (`--telegram` / `--remote-only`)
 - **100% gratuito e sem túnel/webhook:** usa apenas *long-polling* HTTPS outbound em stdlib (`UrllibTelegramTransport`), respeitando proxy corporativo (`HTTP_PROXY`/`HTTPS_PROXY`).
@@ -306,7 +306,7 @@ Nem sempre a demanda chega em JSON limpo — e muitas vezes **o PO e o Tech Lead
 
 ### Boas Práticas e Cuidados (Engenharia Consciente)
 - **Escopo explícito economiza tokens e retries:** informar claramente *"não alterar schema/Flyway, sem auth adicional"* evita falsos bloqueios de *DoR*.
-- **Consumo de tokens e latência:** modelos com *thinking* pesado + quebra em muitas tarefas micro-fatiadas elevam o custo (use `--skip-po`, `--no-tech-review` em CRUDs triviais, ou `--provider claude --model sonnet` / `--model` leve quando apropriado).
+- **Consumo de tokens e FinOps em runtime:** modelos com *thinking* pesado + micro-quebra elevam custo — o `squad` combina **roteamento por perfil** (`--profile eco | balanced | quality`), **cache SQLite em 3 níveis** e **Circuit Breaker FinOps** nativo (`--max-tokens`, `--max-cost-usd`; padrões `1.5M / USD 5.00` no workflow e `300k / USD 1.50` em agente isolado; `0` desabilita), além de `--skip-po` e `--no-tech-review` para CRUDs triviais.
 - **Revisão humana final sempre:** o `squad` prepara o PR testado; o merge final continua sendo decisão do time.
 
 ---

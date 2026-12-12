@@ -31,15 +31,15 @@ Nenhum componente do `squad` requer privilégios elevados (`UAC` / `Run as Admin
 | **`uv` + Python 3.12+** | **Não** | O `uv.exe` é um binário único em `%USERPROFILE%\.local\bin\`. Ele baixa e gerencia o Python isoladamente em `%APPDATA%\uv\python\` sem tocar em `C:\Program Files` nem no registro do sistema. |
 | **Dependências Python** (`pydantic`, `pyyaml`, `typer`, `tree-sitter`, `tree-sitter-java`) | **Não** | Todas possuem *wheels* pré-compilados para Windows (`win_amd64.whl`). **Não exige** Visual Studio Build Tools nem compilador C/C++. |
 | **Banco RAG (`SQLite FTS5`)** | **Não** | Usa o `sqlite3` embutido no Python, gravando apenas o arquivo `<repo>\.squad\index.db`. Não instala serviço nem banco externo. |
-| **JDK 21, Maven, Git e `gh`** | **Não** | Se não estiverem instalados na máquina, todos podem ser extraídos via pacotes **`.zip` portáteis** em `%USERPROFILE%\tools\`. Para Maven, o [`BuildRunner`](../src/squad/core/sandbox.py#L19-L47) também detecta automaticamente `mvnw.cmd` dentro do repositório Java. |
-| **Variáveis de Ambiente** | **Não** | `PYTHONUTF8`, `JAVA_HOME`, `SQUAD_PROVIDER` e `PATH` são configuradas no escopo **Variáveis de usuário** (`HKEY_CURRENT_USER\Environment`). |
+| **JDK 21, Maven, Git e `gh`** | **Não** | Se não estiverem instalados na máquina, todos podem ser extraídos via pacotes **`.zip` portáteis** em `%USERPROFILE%\tools\`. Para Maven, o [`BuildRunner`](../src/squad/core/sandbox.py#L32-L109) também detecta automaticamente `mvnw.cmd` dentro do repositório Java. |
+| **Variáveis de Ambiente** | **Não** | `PYTHONUTF8`, `JAVA_HOME`, `SQUAD_PROVIDER`, `SQUAD_PROFILE`, `SQUAD_MAX_TOKENS`, `SQUAD_MAX_COST_USD` e `PATH` são configuradas no escopo **Variáveis de usuário** (`HKEY_CURRENT_USER\Environment`). |
 | **GPO bloqueando `.ps1` no PowerShell** | **Não** | Todos os comandos funcionam normalmente no **Prompt de Comando (`cmd.exe`)** ou invocando `uv run squad ...` (sem precisar rodar `.venv\Scripts\activate.ps1`). |
 
 ---
 
 ## 2. Escolha do Provedor de LLM (`claude` vs `agy`)
 
-Em [`src/squad/core/llm.py`](../src/squad/core/llm.py#L273-L299), a seleção funciona assim:
+Em [`src/squad/core/llm.py`](../src/squad/core/llm.py#L437-L482), a seleção funciona assim:
 
 - **`--provider auto` (padrão):** usa a variável `SQUAD_PROVIDER` se definida; caso contrário, procura `agy` no `PATH` e, se não encontrar, procura `claude`.
 - **`--provider claude` (Recomendado no Windows):**
@@ -223,10 +223,13 @@ uv run squad parse-demand C:\caminho\PROJ-123.txt -o PROJ-123.json
 uv run squad workspace route examples\demands\CLI-25-reativar-e-filtrar-ativo.json
 
 :: Executa o workflow completo usando Claude Code (recomendado no Windows)
-uv run squad run-workflow examples\demands\CLI-25-reativar-e-filtrar-ativo.json --provider claude --model sonnet
+uv run squad run-workflow examples\demands\CLI-25-reativar-e-filtrar-ativo.json --provider claude --profile balanced
 
 :: Fast-track quando PO e Tech Lead humanos já definiram critérios e abordagem técnica
-uv run squad run-workflow C:\caminho\PROJ-123.txt --skip-po --tech-spec C:\caminho\spec.md --provider claude --model sonnet
+uv run squad run-workflow C:\caminho\PROJ-123.txt --skip-po --tech-spec C:\caminho\spec.md --provider claude --profile eco
+
+:: (Opcional) Ajustar ou desativar o Circuit Breaker FinOps (padrão: 1500000 tokens / USD 5.00; 0 = ilimitado)
+uv run squad run-workflow examples\demands\CLI-25-reativar-e-filtrar-ativo.json --provider claude --max-tokens 2000000 --max-cost-usd 8.0
 ```
 
 Para informar o repositório explicitamente (sem depender do catálogo):
@@ -268,7 +271,7 @@ uv run squad run-qa CLI-25 --provider claude --model sonnet
 ## 7. Passo 5 — Relatórios de Entrega e Pull Request
 
 Ao concluir uma demanda:
-- O relatório detalhado é gerado em `<repo>\.squad\demands\<KEY>\RELATORIO_ENTREGA.md` (com KPIs, diagramas Mermaid, diff Antes vs. Depois e análise de tokens/tempo).
+- O relatório detalhado é gerado em `<repo>\.squad\demands\<KEY>\RELATORIO_ENTREGA.md` (com KPIs, diagramas Mermaid, diff Antes vs. Depois, análise de tokens/tempo/custo estimado em `USD` e trilha de auditoria `security_audit.jsonl`).
 - O manifesto de PR é salvo em `<repo>\.squad\demands\<KEY>\PULL_REQUEST.md`, a branch da demanda é enviada ao `origin` (quando configurado) e **nenhum merge automático** é feito na branch base (`develop`/`main`).
 - Para consultar ou reimprimir no terminal:
   ```cmd
