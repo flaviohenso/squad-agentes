@@ -6,12 +6,12 @@ import difflib
 import inspect
 import threading
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from squad.core.agent import BaseAgent, Usage
+from squad.core.agent import BaseAgent, PostValidateResult
 from squad.core.approval import Approver
 from squad.core.gitflow import GitFlowManager, format_conventional_commit
-from squad.core.llm import LLMError, LLMProvider, extract_json
+from squad.core.llm import LLMProvider
 from squad.core.sandbox import BuildRunner, apply_changes_materialized, restore_snapshot, snapshot_files
 from squad.core.security import (
     SecurityViolationError,
@@ -102,6 +102,10 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
     InputModel = DevInput
     OutputModel = DevOutput
     agent_dir = Path(__file__).parent
+    execute_context_phase = "Coletando contexto e arquivos-alvo"
+    execute_context_percent = 25
+    execute_llm_phase_prefix = "Gerando código via LLM"
+    execute_llm_percent = (45, 50)
 
     def __init__(
         self,
@@ -208,210 +212,175 @@ class DevAgent(BaseAgent[DevInput, DevOutput]):
         else:
             _write()
 
-    def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
+    def post_validate(
+        self,
+        out: BaseModel,
+        data: BaseModel,
+        attempt: int,
+        max_attempts: int,
+    ) -> PostValidateResult:
         inp_model: DevInput = data  # type: ignore[assignment]
-        errors: list[str] = []
-        self._emit_progress(status="running", phase="Coletando contexto e arquivos-alvo", percent=25)
-        base_prompt = self.build_task_prompt(data, feedback)  # type: ignore[arg-type]
-        prompt = base_prompt
-        delta_prompt: str | None = None
-        active_session: str | None = None
-        last_route: tuple[str | None, str | None] | None = None
-        sys_prompt = self.system_prompt(data)
+        dev_out: DevOutput = out  # type: ignore[assignment]
         in_worktree = self.repo != self.meta_repo
-        max_attempts = self.config.max_retries + 1
-        for attempt in range(1, max_attempts + 1):
-            stage = "retry" if (attempt == max_attempts and attempt > 1) else "execute"
-            cur_route = self._resolve_route(stage)
-            if last_route is not None and cur_route != last_route:
-                active_session = None
-            last_route = cur_route
-            try:
-                self._emit_progress(
-                    status="running" if attempt == 1 else "retrying",
-                    phase=f"Gerando código via LLM ({attempt}/{max_attempts})",
-                    percent=45 if attempt == 1 else 50,
-                    attempt=attempt,
-                    max_attempts=max_attempts,
-                )
-                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
-                resp = self._complete(
-                    delta_prompt if use_session else prompt,
-                    system=sys_prompt,
-                    stage=stage,
-                    session_id=use_session,
-                    persist_session=(max_attempts > 1),
-                    fallback_prompt=prompt if use_session else None,
-                    bypass_cache=(attempt > 1),
-                )
-                if resp.session_id:
-                    active_session = resp.session_id
-                self._record_usage(usage, resp)
-                out = self.OutputModel.model_validate(extract_json(resp.text))
-            except (ValidationError, LLMError) as e:
-                err_msg = str(e)[:800]
-                if err_msg not in errors:
-                    errors.append(err_msg)
-                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
-                prompt = f"{base_prompt}\n\n{delta_prompt}"
-                continue
 
-            if out.execution_status == "impeded":
-                if out.impediment is not None:
-                    updates = {}
-                    if not out.impediment.origin_agent:
-                        updates["origin_agent"] = self.config.name
-                    if not out.impediment.task_id:
-                        updates["task_id"] = inp_model.task.id
-                    if updates:
-                        out.impediment = out.impediment.model_copy(update=updates)
-                self._emit_progress(status="impeded", phase="Impedimento identificado", percent=100)
-                return out, []
+        if dev_out.execution_status == "impeded":
+            if dev_out.impediment is not None:
+                updates = {}
+                if not dev_out.impediment.origin_agent:
+                    updates["origin_agent"] = self.config.name
+                if not dev_out.impediment.task_id:
+                    updates["task_id"] = inp_model.task.id
+                if updates:
+                    dev_out.impediment = dev_out.impediment.model_copy(update=updates)
+            self._emit_progress(status="impeded", phase="Impedimento identificado", percent=100)
+            return PostValidateResult(accepted=True, output=dev_out)
 
-            current_wt_branch = self.gitflow.current_branch() if in_worktree else ""
-            if not self.run_build:
-                out.commit_message = format_conventional_commit(
-                    inp_model.demand_key, inp_model.task.id, out.summary, out.commit_message
-                )
-                out.task_branch = current_wt_branch
-                out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
-                self._emit_progress(status="running", phase="Código gerado (sem build)", percent=90)
-                return out, []
+        current_wt_branch = self.gitflow.current_branch() if in_worktree else ""
+        if not self.run_build:
+            dev_out.commit_message = format_conventional_commit(
+                inp_model.demand_key, inp_model.task.id, dev_out.summary, dev_out.commit_message
+            )
+            dev_out.task_branch = current_wt_branch
+            dev_out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
+            self._emit_progress(status="running", phase="Código gerado (sem build)", percent=90)
+            return PostValidateResult(accepted=True, output=dev_out)
 
-            paths = [ch.path for ch in out.changes]
-            try:
-                self._emit_progress(status="running", phase=f"Aplicando {len(paths)} arquivo(s)", percent=68)
-                for ch in out.changes:
-                    payload_parts = [ch.content, ch.patch, *(ed.replace for ed in ch.edits)]
-                    leaked = find_secrets("\n".join(p for p in payload_parts if p))
-                    if leaked:
-                        raise SecurityViolationError(
-                            f"Possível segredo/credencial hardcoded bloqueado em '{ch.path}': {', '.join(leaked)}. "
-                            "Use variáveis de ambiente ou placeholders `${...}`."
-                        )
-                sast_findings = scan_changes_sast(out.changes)
-                sast_blocks = [f for f in sast_findings if f.severity == "block"]
-                sast_warnings = [f for f in sast_findings if f.severity == "warning"]
-                for w in sast_warnings:
-                    record_security_event(
-                        self.meta_repo,
-                        inp_model.demand_key,
-                        event_type="sast_warning",
-                        actor=self.config.name,
-                        status="warning",
-                        details={"rule_id": w.rule_id, "file": w.file_path, "message": w.message},
+        paths = [ch.path for ch in dev_out.changes]
+        try:
+            self._emit_progress(status="running", phase=f"Aplicando {len(paths)} arquivo(s)", percent=68)
+            for ch in dev_out.changes:
+                payload_parts = [ch.content, ch.patch, *(ed.replace for ed in ch.edits)]
+                leaked = find_secrets("\n".join(p for p in payload_parts if p))
+                if leaked:
+                    raise SecurityViolationError(
+                        f"Possível segredo/credencial hardcoded bloqueado em '{ch.path}': {', '.join(leaked)}. "
+                        "Use variáveis de ambiente ou placeholders `${...}`."
                     )
-                if sast_blocks:
-                    detail = "; ".join(f"[{b.rule_id}] {b.file_path}: {b.message}" for b in sast_blocks)
-                    raise SecurityViolationError(f"SAST determinístico bloqueou alterações inseguras: {detail}")
-                snap = snapshot_files(self.repo, paths, scope="dev", allow_build_edits=self.allow_build_edits)
-                materialized = apply_changes_materialized(
-                    self.repo,
-                    out.changes,
-                    scope="dev",
-                    allow_build_edits=self.allow_build_edits,
-                )
-                out = out.model_copy(update={"changes": materialized})
-            except ValueError as e:
-                if isinstance(e, SecurityViolationError):
-                    record_security_event(
-                        self.meta_repo,
-                        inp_model.demand_key,
-                        event_type="dev_security_block",
-                        actor=self.config.name,
-                        status="blocked",
-                        details={"task_id": inp_model.task.id, "reason": str(e)[:500]},
-                    )
-                err_msg = str(e)
-                if err_msg not in errors:
-                    errors.append(err_msg)
-                delta_prompt = (
-                    f"Falha ao aplicar `changes`: {err_msg}\n"
-                    "Corrija `path` ou os blocos `edits` (use texto literal exato do arquivo atual com 2-3 linhas de contexto) "
-                    "e responda apenas JSON válido."
-                )
-                prompt = f"{base_prompt}\n\n{delta_prompt}"
-                continue
-
-            target_tests = (
-                select_targeted_tests(self.repo, self.meta_repo, inp_model.task, out.changes)
-                if self.targeted_tests and _supports_test_classes_kw(self.builder)
-                else []
-            )
-            self.last_build_targeted = bool(target_tests)
-            build_label = (
-                f"mvn -B test -Dtest={','.join(target_tests[:3])}{'...' if len(target_tests) > 3 else ''}"
-                if target_tests
-                else "mvn -B test"
-            )
-            self._emit_progress(
-                status="running",
-                phase=f"Executando {build_label} ({attempt}/{max_attempts})",
-                percent=75,
-            )
-            build = (
-                self.builder.run(self.repo, test_classes=target_tests)
-                if target_tests
-                else self.builder.run(self.repo)
-            )
-            if build.ok:
-                self._emit_progress(status="running", phase="Build verde; criando commit atômico", percent=90)
-                self._save_before_snapshot(inp_model.demand_key, snap)
-                if self.reindex_on_success:
-                    index_repo(self.meta_repo)
-                commit_branch = current_wt_branch if in_worktree else inp_model.branch_name
-                commit_msg, commit_hash = self.gitflow.commit_task_changes(
-                    demand_key=inp_model.demand_key,
-                    task_id=inp_model.task.id,
-                    task_title=inp_model.task.title,
-                    changes=out.changes,
-                    raw_commit_message=out.commit_message,
-                    branch_name=commit_branch,
-                )
-                out.commit_message = commit_msg
-                out.commit_hash = commit_hash
-                out.task_branch = current_wt_branch
-                out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
+            sast_findings = scan_changes_sast(dev_out.changes)
+            sast_blocks = [f for f in sast_findings if f.severity == "block"]
+            sast_warnings = [f for f in sast_findings if f.severity == "warning"]
+            for w in sast_warnings:
                 record_security_event(
                     self.meta_repo,
                     inp_model.demand_key,
-                    event_type="dev_commit",
+                    event_type="sast_warning",
                     actor=self.config.name,
-                    status="allowed",
-                    details={
-                        "task_id": inp_model.task.id,
-                        "commit": commit_hash or "local",
-                        "files_sha256": compute_changes_sha256(out.changes),
-                    },
+                    status="warning",
+                    details={"rule_id": w.rule_id, "file": w.file_path, "message": w.message},
                 )
-                if self.tracker is not None:
-                    self.tracker.add_event(
-                        self.config.name,
-                        f"Build Maven verde ({len(out.changes)} arquivo(s), commit {commit_hash or 'local'}).",
-                        level="success",
-                    )
-                return out, []
+            if sast_blocks:
+                detail = "; ".join(f"[{b.rule_id}] {b.file_path}: {b.message}" for b in sast_blocks)
+                raise SecurityViolationError(f"SAST determinístico bloqueou alterações inseguras: {detail}")
+            snap = snapshot_files(self.repo, paths, scope="dev", allow_build_edits=self.allow_build_edits)
+            materialized = apply_changes_materialized(
+                self.repo,
+                dev_out.changes,
+                scope="dev",
+                allow_build_edits=self.allow_build_edits,
+            )
+            dev_out = dev_out.model_copy(update={"changes": materialized})
+        except ValueError as e:
+            if isinstance(e, SecurityViolationError):
+                record_security_event(
+                    self.meta_repo,
+                    inp_model.demand_key,
+                    event_type="dev_security_block",
+                    actor=self.config.name,
+                    status="blocked",
+                    details={"task_id": inp_model.task.id, "reason": str(e)[:500]},
+                )
+            err_msg = str(e)
+            return PostValidateResult(
+                accepted=False,
+                error_msg=err_msg,
+                delta_prompt=(
+                    f"Falha ao aplicar `changes`: {err_msg}\n"
+                    "Corrija `path` ou os blocos `edits` (use texto literal exato do arquivo atual com 2-3 linhas de contexto) "
+                    "e responda apenas JSON válido."
+                ),
+            )
 
-            restore_snapshot(self.repo, snap)
+        target_tests = (
+            select_targeted_tests(self.repo, self.meta_repo, inp_model.task, dev_out.changes)
+            if self.targeted_tests and _supports_test_classes_kw(self.builder)
+            else []
+        )
+        self.last_build_targeted = bool(target_tests)
+        build_label = (
+            f"mvn -B test -Dtest={','.join(target_tests[:3])}{'...' if len(target_tests) > 3 else ''}"
+            if target_tests
+            else "mvn -B test"
+        )
+        self._emit_progress(
+            status="running",
+            phase=f"Executando {build_label} ({attempt}/{max_attempts})",
+            percent=75,
+        )
+        build = (
+            self.builder.run(self.repo, test_classes=target_tests)
+            if target_tests
+            else self.builder.run(self.repo)
+        )
+        if build.ok:
+            self._emit_progress(status="running", phase="Build verde; criando commit atômico", percent=90)
+            self._save_before_snapshot(inp_model.demand_key, snap)
+            if self.reindex_on_success:
+                index_repo(self.meta_repo)
+            commit_branch = current_wt_branch if in_worktree else inp_model.branch_name
+            commit_msg, commit_hash = self.gitflow.commit_task_changes(
+                demand_key=inp_model.demand_key,
+                task_id=inp_model.task.id,
+                task_title=inp_model.task.title,
+                changes=dev_out.changes,
+                raw_commit_message=dev_out.commit_message,
+                branch_name=commit_branch,
+            )
+            dev_out.commit_message = commit_msg
+            dev_out.commit_hash = commit_hash
+            dev_out.task_branch = current_wt_branch
+            dev_out.branch_name = inp_model.branch_name or current_wt_branch or self.gitflow.current_branch()
+            record_security_event(
+                self.meta_repo,
+                inp_model.demand_key,
+                event_type="dev_commit",
+                actor=self.config.name,
+                status="allowed",
+                details={
+                    "task_id": inp_model.task.id,
+                    "commit": commit_hash or "local",
+                    "files_sha256": compute_changes_sha256(dev_out.changes),
+                },
+            )
             if self.tracker is not None:
                 self.tracker.add_event(
                     self.config.name,
-                    f"mvn -B test falhou na tentativa {attempt}/{max_attempts}; preparando correção.",
-                    level="warning",
+                    f"Build Maven verde ({len(dev_out.changes)} arquivo(s), commit {commit_hash or 'local'}).",
+                    level="success",
                 )
-            build_err = f"Falha no build/test (código {build.returncode}):\n{build.output}"
-            errors = [build_err]
-            prev_files = _format_failed_attempt_changes(snap, out.changes)
-            delta_prompt = (
+            return PostValidateResult(accepted=True, output=dev_out)
+
+        restore_snapshot(self.repo, snap)
+        if self.tracker is not None:
+            self.tracker.add_event(
+                self.config.name,
+                f"mvn -B test falhou na tentativa {attempt}/{max_attempts}; preparando correção.",
+                level="warning",
+            )
+        build_err = f"Falha no build/test (código {build.returncode}):\n{build.output}"
+        prev_files = _format_failed_attempt_changes(snap, dev_out.changes)
+        return PostValidateResult(
+            accepted=False,
+            error_msg=build_err,
+            replace_errors=True,
+            delta_prompt=(
                 f"## Tentativa anterior que falhou no build/testes\n{prev_files[:12000]}\n\n"
                 f"## Saída de erro do Maven (`mvn test`)\n{build.output}\n\n"
                 "Os arquivos no workspace foram restaurados ao estado original antes desta tentativa; "
                 "se usar `edits`, referencie o texto original do contexto. "
                 "Corrija os arquivos em `changes` (lembrando de atualizar mocks `when(...)`/`verify(...)` de testes existentes "
                 "se alterou assinatura/sobrecarga chamada no Controller/Service). Responda imediatamente apenas com o JSON válido."
-            )
-            prompt = f"{base_prompt}\n\n{delta_prompt}"
-        return None, errors
+            ),
+        )
 
 
 def _ast_excerpt_for_java(content: str, query_terms: set[str], budget: int) -> str:

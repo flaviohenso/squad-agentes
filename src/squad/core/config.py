@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 VALID_MODES = ("always", "trigger", "index")
+DEFAULT_DOMAIN_CONTEXT = "uma squad de desenvolvimento de APIs Java 21 / Spring Boot 4"
 
 
 def skills_library_dir() -> Path:
@@ -57,6 +58,7 @@ class AgentConfig(BaseModel):
     name: str
     role: str
     description: str = ""
+    domain_context: str = DEFAULT_DOMAIN_CONTEXT
     tier: str = "balanced"  # fast | balanced | reasoning
     readiness_tier: str = "fast"  # tier usado em readiness/present
     model: str | None = None  # override explícito de modelo da execução principal
@@ -147,4 +149,8 @@ def load_agent_config(agent_dir: str | Path, library: Path | None = None) -> Age
         have = {s.name for s in skills}
         skills += [s for s in (parse_skill_file(p) for p in sorted(local.glob("*.md"))) if s.name not in have]
     data["skills"] = skills
+    if not data.get("domain_context"):
+        env_domain = os.environ.get("SQUAD_DOMAIN_CONTEXT", "").strip()
+        if env_domain:
+            data["domain_context"] = env_domain
     return AgentConfig(**data)

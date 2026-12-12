@@ -1,6 +1,7 @@
 """Classe base de agente: readiness → apresentação → aprovação → execução → validação."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 from enum import Enum
 from pathlib import Path
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from squad.models import ImpedimentReport
 
 from .approval import Approver, Decision, Presentation
+from .budget import BudgetExceededError, BudgetGuard
 from .config import AgentConfig, load_agent_config
 from .llm import LLMError, LLMProvider, LLMResponse, call_llm, extract_json
 
@@ -68,9 +70,20 @@ class AgentResult(BaseModel, Generic[TOut]):
     status: Status
     output: TOut | None = None
     impediment: ImpedimentReport | None = None
-    gaps: list[str] = []  # lacunas (BLOCKED), impedimentos (IMPEDED) ou erros (FAILED)
+    gaps: list[str] = Field(default_factory=list)  # lacunas (BLOCKED), impedimentos (IMPEDED) ou erros (FAILED)
     feedback: str = ""
-    usage: Usage = Usage()
+    usage: Usage = Field(default_factory=Usage)
+
+
+@dataclass
+class PostValidateResult:
+    """Resultado do gancho `post_validate` no Template Method de `BaseAgent.execute`."""
+
+    accepted: bool
+    output: BaseModel | None = None
+    error_msg: str = ""
+    delta_prompt: str = ""
+    replace_errors: bool = False
 
 
 class BaseAgent(Generic[TIn, TOut]):
@@ -79,6 +92,10 @@ class BaseAgent(Generic[TIn, TOut]):
     InputModel: ClassVar[type[BaseModel]]
     OutputModel: ClassVar[type[BaseModel]]
     agent_dir: ClassVar[Path]
+    execute_context_phase: ClassVar[str] = "Coletando contexto RAG"
+    execute_context_percent: ClassVar[int] = 45
+    execute_llm_phase_prefix: ClassVar[str] = "Executando LLM"
+    execute_llm_percent: ClassVar[tuple[int, int]] = (65, 55)
 
     def __init__(
         self,
@@ -86,11 +103,13 @@ class BaseAgent(Generic[TIn, TOut]):
         approver: Approver,
         config: AgentConfig | None = None,
         tracker: "ProgressTracker | None" = None,
+        budget: BudgetGuard | None = None,
     ):
         self.llm = llm
         self.approver = approver
         self.config = config or load_agent_config(self.agent_dir)
         self.tracker = tracker
+        self.budget = budget
 
     def _emit_progress(self, agent_name: str | None = None, **kw) -> None:
         if self.tracker is not None:
@@ -100,6 +119,8 @@ class BaseAgent(Generic[TIn, TOut]):
 
     def _record_usage(self, usage: Usage, resp: LLMResponse, agent_name: str | None = None) -> None:
         usage.add(resp)
+        if self.budget is not None:
+            self.budget.record(resp)
         if self.tracker is not None:
             extra = {"role": self.config.role} if agent_name is None else {}
             self.tracker.update_agent(
@@ -114,8 +135,7 @@ class BaseAgent(Generic[TIn, TOut]):
         text = data.model_dump_json() if data is not None else ""
         if extra_text:
             text = f"{text}\n{extra_text}"
-        parts = [f"Você é o agente '{c.name}' com o papel de {c.role} em uma squad de desenvolvimento de APIs "
-                 f"Java 21 / Spring Boot 4. {c.description}".strip()]
+        parts = [f"Você é o agente '{c.name}' com o papel de {c.role} em {c.domain_context}. {c.description}".strip()]
         if c.rules:
             parts.append(f"## Regras\n{c.rules}")
         active = [s for s in c.skills if s.is_active_for(text)]
@@ -180,6 +200,8 @@ class BaseAgent(Generic[TIn, TOut]):
         fallback_prompt: str | None = None,
         bypass_cache: bool = False,
     ) -> LLMResponse:
+        if self.budget is not None:
+            self.budget.check_before_call(self.config.name)
         model, effort = self._resolve_route(stage)
         repo_fp = self._repo_fingerprint() if getattr(self.llm, "cache", None) is not None else ""
         if session_id:
@@ -195,9 +217,13 @@ class BaseAgent(Generic[TIn, TOut]):
                     repo_fingerprint=repo_fp,
                     bypass_cache=True,
                 )
+            except BudgetExceededError:
+                raise
             except LLMError:
                 if fallback_prompt is None:
                     raise
+                if self.budget is not None:
+                    self.budget.check_before_call(self.config.name)
                 return call_llm(
                     self.llm,
                     fallback_prompt,
@@ -223,10 +249,11 @@ class BaseAgent(Generic[TIn, TOut]):
 
     def build_task_prompt(self, data: TIn, feedback: str = "") -> str:
         """Monta prompt otimizado para Automatic Prefix Caching com isolamento de dados não confiáveis."""
-        from squad.core.security import wrap_untrusted_data
+        from squad.core.security import sanitize_prompt_delimiters, wrap_untrusted_data
 
         schema = json.dumps(self.OutputModel.model_json_schema(), ensure_ascii=False)
-        extra = f"\n\nInstruções adicionais do aprovador: {feedback}" if feedback else ""
+        safe_feedback = sanitize_prompt_delimiters(feedback) if feedback else ""
+        extra = f"\n\nInstruções adicionais do aprovador: {safe_feedback}" if safe_feedback else ""
         ctx = self.gather_context(data)
         parts: list[str] = []
         if ctx:
@@ -241,21 +268,24 @@ class BaseAgent(Generic[TIn, TOut]):
     # ---------- etapas ----------
     def check_readiness(self, data: BaseModel, usage: Usage) -> list[str]:
         """Retorna lista de lacunas; vazia = pronto."""
+        from squad.core.security import UNTRUSTED_DATA_SYSTEM_NOTICE, wrap_untrusted_data
+
         checklist = self.config.readiness_checklist
         if not checklist or not self.config.llm_readiness:
             return []
+        wrapped_input = wrap_untrusted_data("readiness_input", data.model_dump_json(indent=2))
         prompt = (
             "Avalie se a ENTRADA abaixo atende a TODOS os itens do checklist (Definition of Ready). "
             "Avalie SOMENTE os itens do checklist: não exija informações que o próprio agente deve produzir "
             f"nem detalhes de outros papéis (você avalia a entrada do papel '{self.config.role}'). "
             "Um item só é lacuna se a entrada realmente impedir o início do trabalho; não presuma o que não está escrito.\n\n"
             f"## Checklist\n" + "\n".join(f"- {i}" for i in checklist)
-            + f"\n\n## Entrada\n{data.model_dump_json(indent=2)}\n\n"
+            + f"\n\n## Entrada\n{wrapped_input}\n\n"
             'Responda JSON: {"ready": bool, "gaps": ["pergunta/lacuna objetiva", ...]}'
         )
         resp = self._complete(
             prompt,
-            system="Você é um verificador de readiness. Responda apenas JSON.",
+            system=f"Você é um verificador de readiness. Responda apenas JSON.\n\n{UNTRUSTED_DATA_SYSTEM_NOTICE}",
             stage="readiness",
         )
         self._record_usage(usage, resp)
@@ -264,9 +294,12 @@ class BaseAgent(Generic[TIn, TOut]):
         return [] if verdict.get("ready") and not gaps else (gaps or ["Entrada considerada insuficiente."])
 
     def present(self, data: BaseModel, usage: Usage) -> Presentation:
+        from squad.core.security import wrap_untrusted_data
+
         self._emit_progress(status="running", phase="Gerando apresentação do plano", percent=25)
+        wrapped_input = wrap_untrusted_data("present_input", data.model_dump_json(indent=2))
         prompt = (
-            f"## Entrada\n{data.model_dump_json(indent=2)}\n\n"
+            f"## Entrada\n{wrapped_input}\n\n"
             "Apresente-se ao time: resuma seu entendimento da demanda, o plano de atividades e os entregáveis. "
             'Responda JSON: {"understanding": str, "plan": [str], "deliverables": [str]}'
         )
@@ -305,9 +338,17 @@ class BaseAgent(Generic[TIn, TOut]):
         prompt = base_prompt
         delta_prompt: str | None = None
         active_session: str | None = None
+        last_route: tuple[str | None, str | None] | None = None
         sys_prompt = self.system_prompt(input_data, extra_text=trigger_text)
         max_attempts = self.config.max_retries + 1
         for attempt in range(1, max_attempts + 1):
+            eff_stage: Literal["execute", "review", "retry"] = (
+                "retry" if (stage == "execute" and attempt == max_attempts and attempt > 1) else stage
+            )
+            cur_route = self._resolve_route(eff_stage)
+            if last_route is not None and cur_route != last_route:
+                active_session = None
+            last_route = cur_route
             try:
                 self._emit_progress(
                     agent_name=tracker_agent,
@@ -321,7 +362,7 @@ class BaseAgent(Generic[TIn, TOut]):
                 resp = self._complete(
                     delta_prompt if use_session else prompt,
                     system=sys_prompt,
-                    stage=stage,
+                    stage=eff_stage,
                     session_id=use_session,
                     persist_session=(max_attempts > 1),
                     fallback_prompt=prompt if use_session else None,
@@ -331,6 +372,8 @@ class BaseAgent(Generic[TIn, TOut]):
                     active_session = resp.session_id
                 self._record_usage(usage, resp, agent_name=tracker_agent)
                 return output_model.model_validate(extract_json(resp.text)), []
+            except BudgetExceededError:
+                raise
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
@@ -339,9 +382,25 @@ class BaseAgent(Generic[TIn, TOut]):
                 prompt = f"{base_prompt}\n\n{delta_prompt}"
         return None, errors
 
+    def on_execute_start(self, data: BaseModel) -> None:
+        """Gancho opcional executado no início de `execute` antes da coleta de contexto."""
+
+    def post_validate(
+        self,
+        out: BaseModel,
+        data: BaseModel,
+        attempt: int,
+        max_attempts: int,
+    ) -> PostValidateResult:
+        """Gancho do Template Method após validação Pydantic (ex.: validação arquitetural, SAST, build Maven)."""
+        _ = (data, attempt, max_attempts)
+        self._emit_progress(status="running", phase="Validando saída estruturada", percent=90)
+        return PostValidateResult(accepted=True, output=out)
+
     def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
         errors: list[str] = []
-        self._emit_progress(status="running", phase="Coletando contexto RAG", percent=45)
+        self.on_execute_start(data)
+        self._emit_progress(status="running", phase=self.execute_context_phase, percent=self.execute_context_percent)
         base_prompt = self.build_task_prompt(data, feedback)
         prompt = base_prompt
         delta_prompt: str | None = None
@@ -349,6 +408,7 @@ class BaseAgent(Generic[TIn, TOut]):
         last_route: tuple[str | None, str | None] | None = None
         sys_prompt = self.system_prompt(data)
         max_attempts = self.config.max_retries + 1
+        p1, p_retry = self.execute_llm_percent
         for attempt in range(1, max_attempts + 1):
             stage: Literal["execute", "retry"] = "retry" if (attempt == max_attempts and attempt > 1) else "execute"
             cur_route = self._resolve_route(stage)
@@ -358,8 +418,8 @@ class BaseAgent(Generic[TIn, TOut]):
             try:
                 self._emit_progress(
                     status="running" if attempt == 1 else "retrying",
-                    phase=f"Executando LLM ({attempt}/{max_attempts})",
-                    percent=65 if attempt == 1 else 55,
+                    phase=f"{self.execute_llm_phase_prefix} ({attempt}/{max_attempts})",
+                    percent=p1 if attempt == 1 else p_retry,
                     attempt=attempt,
                     max_attempts=max_attempts,
                 )
@@ -376,14 +436,28 @@ class BaseAgent(Generic[TIn, TOut]):
                 if resp.session_id:
                     active_session = resp.session_id
                 self._record_usage(usage, resp)
-                self._emit_progress(status="running", phase="Validando saída estruturada", percent=90)
-                return self.OutputModel.model_validate(extract_json(resp.text)), []
+                out = self.OutputModel.model_validate(extract_json(resp.text))
+            except BudgetExceededError:
+                raise
             except (ValidationError, LLMError) as e:
                 err_msg = str(e)[:800]
                 if err_msg not in errors:
                     errors.append(err_msg)
                 delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
                 prompt = f"{base_prompt}\n\n{delta_prompt}"
+                continue
+
+            pv = self.post_validate(out, data, attempt, max_attempts)
+            if pv.accepted:
+                return pv.output if pv.output is not None else out, []
+            if pv.replace_errors:
+                errors = [pv.error_msg] if pv.error_msg else []
+            elif pv.error_msg and pv.error_msg not in errors:
+                errors.append(pv.error_msg)
+            delta_prompt = pv.delta_prompt or (
+                f"Sua resposta anterior foi inválida: {pv.error_msg}\nCorrija e responda apenas JSON válido."
+            )
+            prompt = f"{base_prompt}\n\n{delta_prompt}"
         return None, errors
 
     # ---------- orquestração do agente ----------
@@ -413,6 +487,11 @@ class BaseAgent(Generic[TIn, TOut]):
                     return AgentResult(agent=name, status=Status.REJECTED, feedback=approval.feedback, usage=usage)
                 feedback = approval.feedback if approval.decision == Decision.EDIT else ""
             output, errors = self.execute(data, feedback, usage)  # 5) execução + 6) validação
+        except BudgetExceededError as e:
+            self._emit_progress(status="failed", phase="Orçamento excedido (FinOps)", percent=100)
+            if self.tracker is not None:
+                self.tracker.add_event(name, str(e), level="error")
+            return AgentResult(agent=name, status=Status.FAILED, gaps=[str(e)], usage=usage)
         except LLMError as e:
             self._emit_progress(status="failed", phase=f"Erro de LLM: {str(e)[:60]}", percent=100)
             return AgentResult(agent=name, status=Status.FAILED, gaps=[str(e)], usage=usage)

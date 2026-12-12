@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
-from squad.core.agent import AgentResult, BaseAgent, Status, Usage
+from squad.core.agent import AgentResult, BaseAgent, PostValidateResult, Status, Usage
 from squad.core.approval import Approver
-from squad.core.llm import LLMError, LLMProvider, extract_json
+from squad.core.llm import LLMError, LLMProvider
 from squad.models import (
     RefinedStory,
     TechDesign,
@@ -172,6 +172,8 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
     InputModel = TechLeadInput
     OutputModel = TechDesign
     agent_dir = Path(__file__).parent
+    execute_context_phase = "Consultando RAG e grafo de impacto"
+    execute_llm_phase_prefix = "Projetando arquitetura via LLM"
 
     def __init__(
         self,
@@ -236,70 +238,39 @@ class TechLeadAgent(BaseAgent[TechLeadInput, TechDesign]):
             prompt += align_note
         return prompt
 
-    def execute(self, data: BaseModel, feedback: str, usage: Usage) -> tuple[BaseModel | None, list[str]]:
-        inp: TechLeadInput = data  # type: ignore[assignment]
-        errors: list[str] = []
+    def on_execute_start(self, data: BaseModel) -> None:
+        _ = data
         self.last_warnings = []
-        self._emit_progress(status="running", phase="Consultando RAG e grafo de impacto", percent=45)
-        base_prompt = self.build_task_prompt(data, feedback)
-        prompt = base_prompt
-        delta_prompt: str | None = None
-        active_session: str | None = None
-        sys_prompt = self.system_prompt(data)
-        max_attempts = self.config.max_retries + 1
-        for attempt in range(1, max_attempts + 1):
-            try:
-                self._emit_progress(
-                    status="running" if attempt == 1 else "retrying",
-                    phase=f"Projetando arquitetura via LLM ({attempt}/{max_attempts})",
-                    percent=65 if attempt == 1 else 55,
-                    attempt=attempt,
-                    max_attempts=max_attempts,
-                )
-                use_session = active_session if (attempt > 1 and delta_prompt is not None) else None
-                resp = self._complete(
-                    delta_prompt if use_session else prompt,
-                    system=sys_prompt,
-                    stage="execute",
-                    session_id=use_session,
-                    persist_session=(max_attempts > 1),
-                    fallback_prompt=prompt if use_session else None,
-                    bypass_cache=(attempt > 1),
-                )
-                if resp.session_id:
-                    active_session = resp.session_id
-                self._record_usage(usage, resp)
-                out = self.OutputModel.model_validate(extract_json(resp.text))
-            except (ValidationError, LLMError) as e:
-                err_msg = str(e)[:800]
-                if err_msg not in errors:
-                    errors.append(err_msg)
-                delta_prompt = f"Sua resposta anterior foi inválida: {err_msg}\nCorrija e responda apenas JSON válido."
-                prompt = f"{base_prompt}\n\n{delta_prompt}"
-                continue
 
-            self._emit_progress(status="running", phase="Validando desenho técnico", percent=90)
-            val_errors, val_warnings = validate_tech_design(
-                out,
-                inp.story,
-                self.repo,
-                strict_parallel_files=self.strict_parallel_files,
-            )
-            if val_errors:
-                err_msg = "; ".join(val_errors)
-                if err_msg not in errors:
-                    errors.append(err_msg)
-                delta_prompt = (
+    def post_validate(
+        self,
+        out: BaseModel,
+        data: BaseModel,
+        attempt: int,
+        max_attempts: int,
+    ) -> PostValidateResult:
+        _ = (attempt, max_attempts)
+        inp: TechLeadInput = data  # type: ignore[assignment]
+        design: TechDesign = out  # type: ignore[assignment]
+        self._emit_progress(status="running", phase="Validando desenho técnico", percent=90)
+        val_errors, val_warnings = validate_tech_design(
+            design,
+            inp.story,
+            self.repo,
+            strict_parallel_files=self.strict_parallel_files,
+        )
+        if val_errors:
+            return PostValidateResult(
+                accepted=False,
+                error_msg="; ".join(val_errors),
+                delta_prompt=(
                     "Seu desenho técnico falhou na validação determinística:\n- "
                     + "\n- ".join(val_errors)
                     + "\nCorrija o JSON e responda apenas com o objeto válido."
-                )
-                prompt = f"{base_prompt}\n\n{delta_prompt}"
-                continue
-
-            self.last_warnings = val_warnings
-            return out, []
-        return None, errors
+                ),
+            )
+        self.last_warnings = val_warnings
+        return PostValidateResult(accepted=True, output=design)
 
     def review_code(
         self,

@@ -7,11 +7,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from squad.agents.dev.agent import DevAgent
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver
+from squad.core.budget import BudgetGuard
 from squad.core.events import DEV_ONLY_WEIGHTS, ProgressTracker
 from squad.core.gitflow import GitBranchInfo, GitFlowManager
 from squad.core.llm import LLMProvider
@@ -36,22 +37,22 @@ class DevelopmentResult(BaseModel):
     git_strategy: str = ""
     base_branch: str = ""
     branch_name: str = ""
-    completed_tasks: list[str] = []
-    outputs: list[DevOutput] = []
-    impediments: list[ImpedimentReport] = []
-    gaps: list[str] = []
-    artifacts: list[str] = []
-    usage: Usage = Usage()
+    completed_tasks: list[str] = Field(default_factory=list)
+    outputs: list[DevOutput] = Field(default_factory=list)
+    impediments: list[ImpedimentReport] = Field(default_factory=list)
+    gaps: list[str] = Field(default_factory=list)
+    artifacts: list[str] = Field(default_factory=list)
+    usage: Usage = Field(default_factory=Usage)
 
 
 class DevWavesExecution(BaseModel):
-    outputs: list[DevOutput] = []
-    steps: list[StepExecutionRecord] = []
-    artifacts: list[str] = []
-    impediments: list[ImpedimentReport] = []
-    impeded_results: list[AgentResult] = []
+    outputs: list[DevOutput] = Field(default_factory=list)
+    steps: list[StepExecutionRecord] = Field(default_factory=list)
+    artifacts: list[str] = Field(default_factory=list)
+    impediments: list[ImpedimentReport] = Field(default_factory=list)
+    impeded_results: list[AgentResult] = Field(default_factory=list)
     error_result: AgentResult | None = None
-    usage: Usage = Usage()
+    usage: Usage = Field(default_factory=Usage)
 
 
 def topological_waves(tasks: list[DevTask]) -> list[list[DevTask]]:
@@ -108,6 +109,7 @@ def execute_dev_waves(
     resume: bool = False,
     extra_feedback_by_task: dict[str, str] | None = None,
     tracker: ProgressTracker | None = None,
+    budget: BudgetGuard | None = None,
 ) -> DevWavesExecution:
     """Executa tarefas em ondas topológicas; tarefas paralelas usam branch e worktree próprias e são mergeadas na branch da demanda."""
     repo = Path(repo).resolve()
@@ -122,13 +124,11 @@ def execute_dev_waves(
     use_worktrees = gitflow.is_git_repo() and bool(branch_info.branch_name)
     waves = topological_waves(target_tasks)
     total_waves = len(waves)
-    used_targeted_any = False
     ran_full_regression = False
     if tracker is not None and target_tasks:
         tracker.register_dev_plan(target_tasks, waves)
 
     def _run_one(task: DevTask, conflict_feedback: str = "", wave_num: int = 1) -> tuple[DevTask, str, AgentResult, float, str]:
-        nonlocal used_targeted_any
         agent_name = f"dev-{task.id.lower()}"
         t0 = time.perf_counter()
         if tracker is not None:
@@ -169,6 +169,7 @@ def execute_dev_waves(
             reindex_on_success=False,
             before_lock=before_lock,
             tracker=tracker,
+            budget=budget,
         )
         dev.config.name = agent_name
         covered = [ac_by_id[cid] for cid in task.covers_criteria if cid in ac_by_id] or story.acceptance_criteria
@@ -183,8 +184,6 @@ def execute_dev_waves(
                 branch_name=branch_info.branch_name,
             )
         )
-        if dev.last_build_targeted:
-            used_targeted_any = True
         return task, agent_name, r, time.perf_counter() - t0, task_branch
 
     def _account(r: AgentResult) -> None:
@@ -424,8 +423,10 @@ def execute_dev_waves(
                     )
                 )
 
-        if merged_in_wave > 0 and gitflow.is_git_repo():
-            index_repo(repo)
+        if merged_in_wave > 0:
+            ran_full_regression = False
+            if gitflow.is_git_repo():
+                index_repo(repo)
 
         if exec_res.error_result is not None or exec_res.impediments:
             return exec_res
@@ -453,7 +454,7 @@ def execute_dev_waves(
                 )
                 return exec_res
 
-    if run_build and targeted_tests and used_targeted_any and not ran_full_regression and exec_res.outputs:
+    if run_build and not ran_full_regression and exec_res.outputs:
         if tracker is not None:
             tracker.add_event("dev", "Executando regressão integral (mvn -B test) pós-ondas.", level="info")
         full_build = (builder or BuildRunner()).run(repo)
@@ -462,9 +463,9 @@ def execute_dev_waves(
                 origin_agent="wave-regression",
                 task_id="",
                 category="technical",
-                summary="Falha na regressão integral (`mvn -B test`) após testes direcionados por tarefa",
+                summary="Falha na regressão integral (`mvn -B test`) ao final das ondas de desenvolvimento",
                 details=full_build.output,
-                blocking_questions=["Qual teste de regressão quebrou fora do escopo direcionado das tarefas?"],
+                blocking_questions=["Qual teste de regressão quebrou após a integração das tarefas de desenvolvimento?"],
             )
             exec_res.impediments.append(imp)
             exec_res.impeded_results.append(

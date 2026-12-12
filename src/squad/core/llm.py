@@ -109,6 +109,17 @@ def call_llm(
         resp.model_used = eff_model
     if not resp.effort_used and eff_effort:
         resp.effort_used = eff_effort
+    if resp.cost_usd <= 0.0 and not resp.cache_hit_local and (resp.input_tokens + resp.output_tokens) > 0:
+        from squad.core.budget import estimate_cost_usd
+
+        resp.cost_usd = estimate_cost_usd(
+            model=resp.model_used or eff_model,
+            provider=prov_name,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            cache_read_tokens=resp.cache_read_tokens,
+            thinking_tokens=resp.thinking_tokens,
+        )
 
     if cache is not None and cache_key and not bypass_cache and session_id is None and resp.text:
         try:

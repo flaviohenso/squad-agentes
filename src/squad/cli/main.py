@@ -125,13 +125,23 @@ def run_agent(
     effort: str | None = typer.Option(None, "--effort", help="Nível de raciocínio/esforço do LLM: low, medium ou high"),
     profile: str | None = typer.Option(None, "--profile", help="Perfil de roteamento de modelos: eco, balanced ou quality"),
     cache: bool = typer.Option(True, "--cache/--no-cache", help="Usar cache local persistente de respostas de LLM (SQLite)"),
+    max_tokens: int | None = typer.Option(None, "--max-tokens", help="Circuit breaker FinOps de tokens (padrão: 300000; 0 = ilimitado)"),
+    max_cost_usd: float | None = typer.Option(None, "--max-cost-usd", help="Circuit breaker FinOps de custo USD (padrão: 1.50; 0 = ilimitado)"),
 ) -> None:
     """Executa um agente isoladamente (readiness → aprovação → execução)."""
+    from squad.core.budget import DEFAULT_AGENT_MAX_COST_USD, DEFAULT_AGENT_MAX_TOKENS, create_budget_guard
+
     reg = _registry()
     if agent not in reg:
         raise typer.BadParameter(f"Agente desconhecido: {agent}. Disponíveis: {', '.join(reg)}")
     llm = _make_llm(provider, model, effort, profile=profile, enable_cache=cache)
-    instance = reg[agent](llm, CLIApprover())
+    budget = create_budget_guard(
+        max_tokens,
+        max_cost_usd,
+        default_max_tokens=DEFAULT_AGENT_MAX_TOKENS,
+        default_max_cost_usd=DEFAULT_AGENT_MAX_COST_USD,
+    )
+    instance = reg[agent](llm, CLIApprover(), budget=budget)
     if model:
         instance.config.model = model
     result = instance.run(json.loads(input_file.read_text(encoding="utf-8")))
@@ -661,6 +671,8 @@ def run_workflow_cmd(
     json_output: bool = typer.Option(False, "--json", help="Exibir saída apenas como JSON bruto"),
     telegram: bool | None = typer.Option(None, "--telegram/--no-telegram", help="Espelhar dashboard e gates no Telegram (opcional, fail-safe)"),
     remote_only: bool = typer.Option(False, "--remote-only", help="Aguardar aprovações prioritariamente pelo Telegram"),
+    max_tokens: int | None = typer.Option(None, "--max-tokens", help="Circuit breaker FinOps de tokens do workflow (padrão: 1500000; 0 = ilimitado)"),
+    max_cost_usd: float | None = typer.Option(None, "--max-cost-usd", help="Circuit breaker FinOps de custo USD do workflow (padrão: 5.00; 0 = ilimitado)"),
 ) -> None:
     """Executa o workflow completo: PO → Tech Lead → [Devs ‖ QA Explorer] → Tech Lead Review → QA Tester (loop c/ Dev) → PO Aceite → Aprendizado RAG."""
     from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
@@ -707,6 +719,8 @@ def run_workflow_cmd(
                 tech_design_override=tl_override,
                 targeted_tests=targeted_tests,
                 allow_build_edits=allow_build_edits,
+                max_tokens_budget=max_tokens,
+                max_cost_usd=max_cost_usd,
             ),
         )
         if json_output:

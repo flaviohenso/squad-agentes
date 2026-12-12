@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from squad.agents.dev.agent import DevAgent
 from squad.agents.po.agent import POAgent
@@ -20,6 +20,12 @@ from squad.agents.qa_tester.agent import QATesterAgent
 from squad.agents.techlead.agent import TechLeadAgent, validate_tech_design
 from squad.core.agent import AgentResult, Status, Usage
 from squad.core.approval import Approver, Decision
+from squad.core.budget import (
+    DEFAULT_WORKFLOW_MAX_COST_USD,
+    DEFAULT_WORKFLOW_MAX_TOKENS,
+    BudgetGuard,
+    create_budget_guard,
+)
 from squad.core.events import DEFAULT_WORKFLOW_WEIGHTS, REVIEW_WORKFLOW_WEIGHTS, ProgressTracker
 from squad.core.gitflow import GitFlowManager
 from squad.core.llm import LLMProvider
@@ -76,10 +82,10 @@ class SquadWorkflowResult(BaseModel):
     pr_url: str = ""
     learned_kb_path: str | None = None
     report_path: str | None = None
-    gaps: list[str] = []
-    artifacts: list[str] = []
-    steps: list[StepExecutionRecord] = []
-    usage: Usage = Usage()
+    gaps: list[str] = Field(default_factory=list)
+    artifacts: list[str] = Field(default_factory=list)
+    steps: list[StepExecutionRecord] = Field(default_factory=list)
+    usage: Usage = Field(default_factory=Usage)
 
 
 def _save(out: Path, name: str, obj: BaseModel | dict) -> str:
@@ -217,6 +223,9 @@ def run_squad_workflow(
     tech_design_override: TechDesign | None = None,
     targeted_tests: bool = False,
     allow_build_edits: bool = False,
+    max_tokens_budget: int | None = None,
+    max_cost_usd: float | None = None,
+    budget: BudgetGuard | None = None,
 ) -> SquadWorkflowResult:
     """Executa o grafo completo da Squad com paralelismo em worktrees, escalonamento de impedimentos e loop QA↔Dev."""
     validate_demand_key(demand.key)
@@ -226,6 +235,13 @@ def run_squad_workflow(
     pending_file = imp_dir / "pending_human.json"
     if not resume and pending_file.exists():
         pending_file.unlink()
+
+    active_budget = budget or create_budget_guard(
+        max_tokens_budget,
+        max_cost_usd,
+        default_max_tokens=DEFAULT_WORKFLOW_MAX_TOKENS,
+        default_max_cost_usd=DEFAULT_WORKFLOW_MAX_COST_USD,
+    )
 
     wf = SquadWorkflowResult(demand_key=demand.key, status="done")
     wf.artifacts.append(_save(out, "00_demand.json", demand))
@@ -240,6 +256,8 @@ def run_squad_workflow(
             "sandbox_docker": getattr(builder, "docker_image", None) or "",
             "skip_po": skip_po,
             "tech_lead_mode": tech_lead_mode,
+            "max_tokens_budget": active_budget.max_tokens if active_budget else None,
+            "max_cost_usd": active_budget.max_cost_usd if active_budget else None,
         },
     )
     gf = gitflow or GitFlowManager(repo)
@@ -272,6 +290,15 @@ def run_squad_workflow(
         wf.status = f"{r.agent}:{r.status.value}"
         wf.stopped_at = r.agent
         wf.gaps = r.gaps or ([r.feedback] if r.feedback else [])
+        if any("Circuit breaker FinOps" in g for g in wf.gaps):
+            record_security_event(
+                repo,
+                demand.key,
+                event_type="budget_exceeded",
+                actor=r.agent,
+                status="blocked",
+                details={"reason": wf.gaps[0][:500]},
+            )
         art = _save(out, artifact_name, r)
         wf.artifacts.append(art)
         if not any(s.agent == r.agent and s.status in ("failed", "blocked", "rejected", "impeded") for s in wf.steps):
@@ -340,7 +367,7 @@ def run_squad_workflow(
     else:
         t0 = time.perf_counter()
         active_tracker.set_pipeline_stage("po", "running")
-        po_agent = POAgent(llm, approver, repo=repo, tracker=active_tracker)
+        po_agent = POAgent(llm, approver, repo=repo, tracker=active_tracker, budget=active_budget)
         po_res = po_agent.run(demand)
         dt = time.perf_counter() - t0
         account(po_res)
@@ -429,7 +456,7 @@ def run_squad_workflow(
                 _save(imp_dir, "pending_human.json", pending)
 
             t0_rev = time.perf_counter()
-            rev_res = POAgent(llm, approver, repo=repo).revise_story(
+            rev_res = POAgent(llm, approver, repo=repo, budget=active_budget).revise_story(
                 POReviseStoryInput(
                     demand=demand,
                     current_story=story,
@@ -522,7 +549,7 @@ def run_squad_workflow(
         else:
             t0 = time.perf_counter()
             active_tracker.set_pipeline_stage("tech-lead", "running")
-            tl_agent = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker)
+            tl_agent = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker, budget=active_budget)
             tl_res = tl_agent.run(
                 TechLeadInput(
                     story=story,
@@ -600,7 +627,7 @@ def run_squad_workflow(
                         return AgentResult(agent="qa-explorer", status=Status.DONE, output=plan), 0.0, True
                 t0_exp = time.perf_counter()
                 active_tracker.set_pipeline_stage("qa-explorer", "running")
-                exp = QAExplorerAgent(llm, approver, repo=repo, tracker=active_tracker)
+                exp = QAExplorerAgent(llm, approver, repo=repo, tracker=active_tracker, budget=active_budget)
                 res_exp = exp.run(
                     QAExploreInput(
                         demand_key=design.demand_key,
@@ -627,6 +654,7 @@ def run_squad_workflow(
                     allow_build_edits=allow_build_edits,
                     resume=inner_resume,
                     tracker=active_tracker,
+                    budget=active_budget,
                 )
 
             if parallel_explore_and_dev:
@@ -651,6 +679,7 @@ def run_squad_workflow(
                         builder=builder,
                         run_build=run_build,
                         resume=inner_resume,
+                        budget=active_budget,
                     )
                 elif exp_res.status != Status.DONE or exp_res.output is None:
                     account(exp_res)
@@ -758,7 +787,7 @@ def run_squad_workflow(
 
             # Nível 1: Tech Lead analisa se consegue resolver tecnicamente
             t0_tl_imp = time.perf_counter()
-            tl_imp_res = TechLeadAgent(llm, approver, repo=repo).resolve_impediment(
+            tl_imp_res = TechLeadAgent(llm, approver, repo=repo, budget=active_budget).resolve_impediment(
                 TechLeadImpedimentInput(
                     demand_key=demand.key,
                     story=story,
@@ -821,7 +850,7 @@ def run_squad_workflow(
 
             # Nível 2: PO analisa se consegue resolver ou precisa de decisão humana
             t0_po_imp = time.perf_counter()
-            po_imp_res = POAgent(llm, approver, repo=repo).analyze_impediment(
+            po_imp_res = POAgent(llm, approver, repo=repo, budget=active_budget).analyze_impediment(
                 POImpedimentInput(
                     demand=demand,
                     story=story,
@@ -911,7 +940,7 @@ def run_squad_workflow(
             pending_file.unlink(missing_ok=True)
 
             t0_rev = time.perf_counter()
-            rev_res = POAgent(llm, approver, repo=repo).revise_story(
+            rev_res = POAgent(llm, approver, repo=repo, budget=active_budget).revise_story(
                 POReviseStoryInput(
                     demand=demand,
                     current_story=story,
@@ -982,7 +1011,7 @@ def run_squad_workflow(
             active_tracker.set_pipeline_stage("tech-lead-review", "running")
             for rev_cycle in range(1, max_tech_review_loops + 2):
                 t0_rev = time.perf_counter()
-                tl_rev_res = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker).review_code(
+                tl_rev_res = TechLeadAgent(llm, approver, repo=repo, tracker=active_tracker, budget=active_budget).review_code(
                     TechReviewInput(
                         demand_key=design.demand_key,
                         story=story,
@@ -1044,6 +1073,7 @@ def run_squad_workflow(
                     allow_build_edits=allow_build_edits,
                     resume=False,
                     tracker=active_tracker,
+                    budget=active_budget,
                 )
                 wf.usage.merge(arch_exec.usage)
                 for a in arch_exec.artifacts:
@@ -1085,7 +1115,7 @@ def run_squad_workflow(
         for cycle in range(1, max_qa_loops + 1):
             wf.qa_dev_cycles = cycle
             t0 = time.perf_counter()
-            tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, tracker=active_tracker)
+            tester = QATesterAgent(llm, approver, repo=repo, builder=builder, run_build=run_build, tracker=active_tracker, budget=active_budget)
             qa_res = tester.run(
                 QATestInput(
                     demand_key=design.demand_key,
@@ -1159,6 +1189,7 @@ def run_squad_workflow(
                 allow_build_edits=allow_build_edits,
                 resume=False,
                 tracker=active_tracker,
+                budget=active_budget,
             )
             wf.usage.merge(fix_exec.usage)
             for a in fix_exec.artifacts:
@@ -1208,7 +1239,7 @@ def run_squad_workflow(
     else:
         t0 = time.perf_counter()
         active_tracker.set_pipeline_stage("po-acceptor", "running")
-        acc_res = POAcceptorAgent(llm, approver, tracker=active_tracker).run(
+        acc_res = POAcceptorAgent(llm, approver, tracker=active_tracker, budget=active_budget).run(
             POAcceptInput(
                 demand_key=design.demand_key,
                 story=story,

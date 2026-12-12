@@ -16,7 +16,7 @@ import difflib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from squad.models import (
     Demand,
@@ -44,7 +44,7 @@ class StepExecutionRecord(BaseModel):
     thinking_tokens: int = 0
     cache_read_tokens: int = 0
     artifact: str | None = None
-    errors: list[str] = []
+    errors: list[str] = Field(default_factory=list)
 
 
 class FileDiffStat(BaseModel):
@@ -453,6 +453,11 @@ def generate_delivery_report(
         + " |",
         f"| **Tempo de Execução (Nesta Sessão)** | `{total_duration:.1f}s` | Soma do tempo de execução dos agentes acionados |",
     ]
+    if wf.usage.cost_usd > 0:
+        md.append(
+            f"| **Custo Estimado / Real (FinOps)** | `USD {wf.usage.cost_usd:.4f}` | "
+            f"Custo acumulado dos provedores na sessão |"
+        )
     if wf.usage.models_used:
         md.append(
             f"| **Modelos / Esforços Utilizados** | `{', '.join(wf.usage.models_used)}` | "
@@ -1193,6 +1198,8 @@ def format_terminal_summary(
         f"  • Consumo Total de Tokens : {total_tokens:,} tokens "
         f"(Input: {wf.usage.input_tokens:,} | Output: {wf.usage.output_tokens:,}){extra_str}"
     )
+    if wf.usage.cost_usd > 0:
+        lines.append(f"  • Custo Estimado / Real   : USD {wf.usage.cost_usd:.4f}")
     if wf.usage.models_used:
         lines.append(f"  • Modelos / Esforços      : {', '.join(wf.usage.models_used)}")
     lines.append(f"  • Tempo de Execução Ativo : {total_duration:.1f}s  |  Ciclos QA ↔ Dev: {wf.qa_dev_cycles}")

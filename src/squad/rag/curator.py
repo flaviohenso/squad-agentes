@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from squad.core.security import redact_secrets, sanitize_prompt_delimiters
 from squad.models import DevOutput, POAcceptance, QAReport, RefinedStory, TechDesign
@@ -145,9 +146,49 @@ def _index_kb_in_store(repo: Path, rec: LearnedRecord) -> None:
         store.close()
 
 
+_DEMAND_SECTION_SPLIT_RE = re.compile(r"(?m)(?=^## Demanda )")
+_FENCED_CODE_BLOCK_RE = re.compile(r"\n?```[\s\S]*?```\n?", re.MULTILINE)
+
+
+def _trim_to_line_boundary(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars]
+    if "\n" in cut:
+        cut = cut.rsplit("\n", 1)[0]
+    return cut.rstrip()
+
+
 def read_knowledge_summary(repo: str | Path, max_chars: int = 2500) -> str:
+    """Lê os registros mais recentes de `KNOWLEDGE_BASE.md` preservando blocos completos de demanda."""
     path = kb_path_for(Path(repo))
     if not path.exists():
         return ""
     text = path.read_text(encoding="utf-8").strip()
-    return text if len(text) <= max_chars else text[-max_chars:]
+    if not text or len(text) <= max_chars:
+        return text
+
+    parts = [p.strip() for p in _DEMAND_SECTION_SPLIT_RE.split(text) if p.strip()]
+    demand_blocks = [p for p in parts if p.startswith("## Demanda ")]
+    if not demand_blocks:
+        return _trim_to_line_boundary(text, max_chars)
+
+    selected: list[str] = []
+    used = 0
+    for block in reversed(demand_blocks):
+        sep = 2 if selected else 0
+        if used + sep + len(block) <= max_chars:
+            selected.append(block)
+            used += sep + len(block)
+        elif selected:
+            break
+        else:
+            compact = _FENCED_CODE_BLOCK_RE.sub("\n", block).strip()
+            if len(compact) <= max_chars:
+                selected.append(compact)
+            else:
+                selected.append(_trim_to_line_boundary(compact, max_chars))
+            break
+
+    selected.reverse()
+    return "\n\n".join(selected)
