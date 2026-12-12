@@ -129,7 +129,7 @@ def test_run_development_pipeline_executes_tasks_in_order(repo):
     out1 = json.dumps({"task_id": "T1", "summary": "s1", "changes": [{"path": rel, "action": "modify", "content": original + "\n// t1\n"}]})
     out2 = json.dumps({"task_id": "T2", "summary": "s2", "changes": [{"path": rel, "action": "modify", "content": original + "\n// t1\n// t2\n"}]})
     llm = FakeLLM(out1, out2)
-    builder = FakeBuilder(BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"))
+    builder = FakeBuilder(BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"), BuildResult(True, 0, "OK"))
     story = RefinedStory(
         demand_key="CLI-10",
         summary="s",
